@@ -1,0 +1,112 @@
+export const groups=['accounts','roles','services','applications','security','audit','flags','analytics','communications','support','status']
+export const roles={Owner:groups,'Super Admin':groups.filter(g=>g!=='roles'),'Service Admin':['services','status'],Developer:['applications','flags'],'Security Admin':['security','audit'],Moderator:['support'],'Support Agent':['support'],User:[]}
+export const schema=[
+'CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id))',
+'CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,subject TEXT,expires INTEGER,verified INTEGER,csrf TEXT)',
+'CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT,stamp INTEGER,actor TEXT,reason TEXT,kind TEXT,target TEXT,before TEXT,after TEXT,prev TEXT NOT NULL,mac TEXT UNIQUE)',
+'CREATE TABLE IF NOT EXISTS rates(id TEXT PRIMARY KEY,n INTEGER)',
+'CREATE TABLE IF NOT EXISTS nonces(id TEXT PRIMARY KEY,expires INTEGER)',
+"CREATE TRIGGER IF NOT EXISTS immutable_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT,'immutable'); END",
+"CREATE TRIGGER IF NOT EXISTS immutable_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT,'immutable'); END"]
+const enc=new TextEncoder(),hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('')
+export const digest=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)))
+export async function sign(key,s){const k=await crypto.subtle.importKey('raw',enc.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);return hex(await crypto.subtle.sign('HMAC',k,enc.encode(s)))}
+const safe=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===64&&b.length===64&&[...a].reduce((d,c,i)=>d|(c.charCodeAt(0)^b.charCodeAt(i)),0)===0
+const fail=(s,m)=>{throw Object.assign(new Error(m),{status:s})},json=(v,status=200,h={})=>Response.json(v,{status,headers:{'Cache-Control':'no-store',...h}})
+export function callback(value,hosts){try{const u=new URL(value);return u.protocol==='https:'&&hosts.includes(u.hostname)&&!u.port&&!u.username&&!u.password&&!u.hash&&!u.search&&u.href===value}catch{return false}}
+export async function api(req,e){
+try{
+const u=new URL(req.url),p=u.pathname,db=e.DB,now=Math.floor(Date.now()/1000),q=(sql,...args)=>db.prepare(sql).bind(...args),get=async(k,id)=>{const r=await q('SELECT data FROM records WHERE kind=? AND id=?',k,id).first();return r&&JSON.parse(r.data)}
+if(p==='/api/config')return json({connected:!!(e.BRIDGE_KEY&&e.AUDIT_KEY&&e.LOGIN_URL),login:e.LOGIN_URL||null})
+if(!db||!e.AUDIT_KEY||e.AUDIT_KEY.length<32)return json({error:'Control plane requires configuration'},503)
+const method=req.method
+if(!['GET','POST'].includes(method))return json({error:'Method unavailable'},405)
+if(method==='POST'&&!req.headers.get('content-type')?.startsWith('application/json'))fail(415,'JSON required')
+const ip=req.headers.get('cf-connecting-ip')||'local',bucket=Math.floor(now/60)
+const rate=await q('INSERT INTO rates VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1 RETURNING n',bucket+'-'+await digest(ip)).first()
+if(rate.n>180)fail(429,'Rate limit exceeded')
+if(rate.n===1)await q('DELETE FROM rates WHERE CAST(substr(id,1,instr(id,\'-\')-1) AS INTEGER)<?',bucket-2).run()
+const read=async()=>{const raw=await req.text();if(raw.length>16384)fail(413,'Request too large');try{return JSON.parse(raw)}catch{fail(400,'Invalid JSON')}}
+async function record(actor,reason,kind,id,before,after,commands){
+const prev=(await q('SELECT mac FROM audit ORDER BY seq DESC LIMIT 1').first())?.mac||'',values=[now,actor,reason,kind,id,JSON.stringify(before),JSON.stringify(after),prev],mac=await sign(e.AUDIT_KEY,JSON.stringify(values))
+await db.batch([q("INSERT INTO audit(stamp,actor,reason,kind,target,before,after,prev,mac) VALUES(?,?,?,?,?,?,?,CASE WHEN COALESCE((SELECT mac FROM audit ORDER BY seq DESC LIMIT 1),'')=? THEN ? ELSE NULL END,?)",...values.slice(0,7),prev,prev,mac),...commands])
+}
+if(p==='/api/v1/status'&&method==='GET'){
+ const published=(await q("SELECT id,data FROM records WHERE kind='status'").all()).results.map(r=>({id:r.id,...JSON.parse(r.data)})).filter(r=>r.public===true)
+ return json({incidents:published.map(({id,name,status,startsAt,endsAt})=>({id,name,status,startsAt,endsAt}))})
+}
+if(p==='/api/session/exchange'&&method==='POST'){
+if(req.headers.get('origin')!==e.ORIGIN)fail(403,'Origin mismatch')
+const a=await read(),s=a.claims
+if(!e.BRIDGE_KEY||e.BRIDGE_KEY.length<32||typeof s!=='string'||!safe(await sign(e.BRIDGE_KEY,s),a.signature))fail(401,'Unverified identity')
+const c=JSON.parse(s)
+if(c.aud!==e.ORIGIN||!['mfa','passkey'].includes(c.assurance)||!Number.isInteger(c.authTime)||c.authTime>now||now-c.authTime>300||typeof c.nonce!=='string'||c.nonce.length<24||typeof c.sub!=='string'||!c.sub||c.sub.length>128)fail(403,'Fresh administrative verification required')
+let account=await get('accounts',c.sub),commands=[q('INSERT INTO nonces VALUES(?,?)',c.nonce,now+300)]
+if(!account&&c.sub===e.INITIAL_OWNER){account={name:c.sub,role:'Owner',status:'Active'};commands.push(q("INSERT INTO records SELECT 'accounts',?,? WHERE NOT EXISTS (SELECT 1 FROM records WHERE kind='accounts')",c.sub,JSON.stringify(account)))}
+if(!account||account.status!=='Active'||account.role==='User')fail(403,'Admin access required')
+const token=crypto.randomUUID()+crypto.randomUUID(),csrf=crypto.randomUUID()
+commands.push(q('INSERT INTO sessions VALUES(?,?,?,?,?)',await digest(token),c.sub,now+3600,c.authTime,csrf))
+await record(c.sub,'Verified Pixile Accounts assertion','security',c.sub,null,{event:'Sign in'},commands)
+return json({csrf},200,{'Set-Cookie':'__Host-pixile='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=3600'})
+}
+if(['/api/v1/policy','/api/v1/heartbeat'].includes(p)&&method==='POST'){
+const id=req.headers.get('x-service-id'),service=await get('services',id||''),secret=req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
+if(!secret||!service||!safe(service.credentialHash,await digest(secret)))fail(401,'Service authentication required')
+const b=await read()
+if(p.endsWith('/heartbeat')){
+ if(!Number.isFinite(b.latencyMs)||b.latencyMs<0||b.latencyMs>120000||!Number.isSafeInteger(b.requests)||b.requests<0||!Number.isSafeInteger(b.errors)||b.errors<0||b.errors>b.requests)fail(400,'Invalid telemetry')
+ await q("INSERT INTO records VALUES('analytics',?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",id+':'+Math.floor(now/60),JSON.stringify({service:id,observedAt:now,latencyMs:b.latencyMs,requests:b.requests,errors:b.errors})).run()
+ return json({ok:true})
+}
+const account=await get('accounts',b.subject||'')
+const list=async k=>(await q('SELECT id,data FROM records WHERE kind=?',k).all()).results.map(r=>({id:r.id,...JSON.parse(r.data)}))
+const maintenance=(await list('status')).some(s=>s.status==='Scheduled'&&(!s.service||s.service===id)&&s.startsAt<=now&&s.endsAt>now)
+return json({allow:!maintenance&&!!account&&account.status==='Active'&&service.status==='Active'&&!account.restrictions?.includes(id)&&Number.isInteger(b.sessionIssuedAt)&&b.sessionIssuedAt<=now&&b.sessionIssuedAt>(account.revokedAt||0),flags:Object.fromEntries(await Promise.all((await list('flags')).map(async f=>[f.id,f.status==='Active'&&(!f.betaOnly||!!account?.beta)&&(!f.targets?.length||f.targets.includes(b.subject))&&parseInt((await digest(f.id+':'+b.subject)).slice(0,8),16)%100<(f.rollout??100)]))),announcements:(await list('communications')).filter(a=>a.status==='Published'&&(!a.service||a.service===id)),maintenance:maintenance||service.status==='Maintenance'})
+}
+const token=req.headers.get('cookie')?.match(/(?:^|; )__Host-pixile=([^;]+)/)?.[1]
+const session=token&&await q('SELECT * FROM sessions WHERE token=? AND expires>?',await digest(token),now).first(),admin=session&&await get('accounts',session.subject)
+if(!admin||admin.status!=='Active'||session.verified<=(admin.revokedAt||0))fail(401,'Sign in with Pixile Accounts')
+const rights=(Object.hasOwn(roles,admin.role)?roles[admin.role]:null)||((await get('roles',admin.role))?.permissions||[])
+if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,csrf:session.csrf,rights})
+if(method==='POST'&&(req.headers.get('origin')!==e.ORIGIN||req.headers.get('x-csrf-token')!==session.csrf))fail(403,'Request verification failed')
+if(p==='/api/logout'&&method==='POST'){await q('DELETE FROM sessions WHERE token=?',session.token).run();return json({ok:true},200,{'Set-Cookie':'__Host-pixile=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'})}
+const kind=p.match(/^\/api\/records\/(\w+)$/)?.[1]
+if(!groups.includes(kind)||!rights.includes(kind))fail(403,'Permission required')
+if(method==='GET'){
+if(kind==='roles'){const custom=(await q("SELECT id,data FROM records WHERE kind='roles'").all()).results;return json([...Object.entries(roles).map(([id,permissions])=>({id,name:id,permissions,status:'Built-in'})),...custom.map(r=>({id:r.id,...JSON.parse(r.data)}))])}
+if(kind==='audit')return json((await q('SELECT seq,stamp,actor,reason,kind,target,before,after FROM audit ORDER BY seq DESC LIMIT 500').all()).results)
+return json((await q('SELECT id,data FROM records WHERE kind=? ORDER BY id',kind).all()).results.map(r=>{let d=JSON.parse(r.data);delete d.credentialHash;return {id:r.id,...d}}))
+}
+if(now-session.verified>300)fail(403,'Reauthentication required')
+if(['audit','analytics'].includes(kind))fail(405,'Read only')
+const {id,data,reason,rotate,revoke}=await read()
+if(typeof id!=='string'||!/^[\w@.:-]{1,128}$/.test(id)||typeof reason!=='string'||!reason.trim()||reason.length>500||!data||Array.isArray(data))fail(400,'Identifier, data and reason required')
+const old=await get(kind,id),d={...old}
+if(typeof data!=='object')fail(400,'Invalid configuration')
+const fields={accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
+for(const [k,v] of Object.entries(data)){if(!fields[kind].includes(k))fail(400,'Unsupported field');d[k]=v}
+if(typeof d.name!=='string'||!d.name.trim()||d.name.length>200)fail(400,'Name required')
+if(d.callback&&!callback(d.callback,(e.CALLBACK_HOSTS||'').split(',')))fail(400,'Callback must match an approved HTTPS host')
+if(kind==='roles'&&(id in Object.prototype||Object.hasOwn(roles,id)||!Array.isArray(d.permissions)||d.permissions.some(g=>!groups.includes(g))))fail(400,'Invalid custom role')
+if(kind==='accounts'){
+if(id===session.subject||admin.role!=='Owner'&&(old?.role!=='User'&&old||d.role!=='User'))fail(403,'Owner authorization required')
+if(!Object.hasOwn(roles,d.role)&&!(await get('roles',d.role)))fail(400,'Unknown role')
+if(!['Active','Suspended','Disabled'].includes(d.status)||d.restrictions&&!Array.isArray(d.restrictions))fail(400,'Invalid account policy')
+if(revoke||d.status!=='Active'||old&&old.role!==d.role)d.revokedAt=now
+}
+if(['services','applications'].includes(kind)&&!['Active','Disabled','Maintenance'].includes(d.status))fail(400,'Invalid service state')
+if(['beta','betaOnly'].some(k=>k in d&&typeof d[k]!=='boolean')||['targets','restrictions'].some(k=>k in d&&(!Array.isArray(d[k])||d[k].some(x=>typeof x!=='string'))))fail(400,'Invalid policy fields')
+if(kind==='roles'&&admin.role!=='Owner')fail(403,'Owner authorization required')
+if(kind==='status'&&d.status==='Scheduled'&&(!Number.isSafeInteger(d.startsAt)||!Number.isSafeInteger(d.endsAt)||d.endsAt<=d.startsAt))fail(400,'Maintenance interval required')
+if(kind==='flags'&&(!Number.isInteger(d.rollout)||d.rollout<0||d.rollout>100||d.targets&&!Array.isArray(d.targets)))fail(400,'Invalid rollout')
+let issued
+if(rotate){if(!['services','applications'].includes(kind))fail(400,'Invalid credential target');issued=crypto.randomUUID()+crypto.randomUUID();d.credentialHash=await digest(issued)}
+const clean=v=>{if(!v)return null;let c={...v};delete c.credentialHash;return c}
+let writes=[q('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data',kind,id,JSON.stringify(d))]
+writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE (SELECT data FROM records WHERE kind=? AND id=?) IS NOT ? OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ? OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=? AND expires>unixepoch() AND verified>=unixepoch()-300)",kind,id,old?JSON.stringify(old):null,session.subject,JSON.stringify(admin),session.token))
+if(!Object.hasOwn(roles,admin.role))writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records,json_each(records.data,'$.permissions') WHERE records.kind='roles' AND records.id=? AND json_each.value=?)",admin.role,kind))
+if(kind==='accounts'&&old?.role==='Owner'&&(d.role!=='Owner'||d.status!=='Active'))writes.push(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records WHERE kind='accounts' AND json_extract(data,'$.role')='Owner' AND json_extract(data,'$.status')='Active')"))
+await record(session.subject,reason,kind,id,clean(old),{...clean(d),...(rotate?{credentialRotated:true}:{})},writes)
+return json({ok:true,...(issued?{credential:issued}:{})})
+}catch(err){return json({error:err.status?err.message:'Transaction rejected'},err.status||409)}
+}
