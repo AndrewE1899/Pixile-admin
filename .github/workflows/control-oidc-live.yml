@@ -1,0 +1,31 @@
+name: Verify deployed Control OIDC transport
+on:
+  push:
+    branches: [verify/control-oidc]
+permissions: {}
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check production sign-in and callback
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const control='https://admin.pixile.co'
+          const start=await fetch(control+'/api/auth/login',{redirect:'manual'})
+          console.log('Control sign-in HTTP',start.status)
+          if(start.status!==303)throw Error('Control discovery did not complete')
+          const auth=new URL(start.headers.get('location'))
+          if(auth.origin!=='https://accounts.pixile.co'||auth.searchParams.get('code_challenge_method')!=='S256')throw Error('Unexpected authorization response')
+          const cookie=start.headers.get('set-cookie').split(';')[0]
+          const callback=new URL('/api/auth/callback',control)
+          callback.searchParams.set('state',auth.searchParams.get('state'))
+          callback.searchParams.set('code','deliberately-invalid-connectivity-test')
+          const request=()=>fetch(callback,{headers:{cookie},redirect:'manual'})
+          const first=await request()
+          console.log('Unissued authorization code HTTP',first.status)
+          const second=await request()
+          console.log('Replayed transaction HTTP',second.status)
+          if(second.status!==400||first.status<400)throw Error('Callback denial failed')
+          JS
