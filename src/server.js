@@ -13,6 +13,6 @@ http.createServer(async(req,res)=>{
  const url=new URL(req.url,origin);if(url.origin!==origin){res.writeHead(400).end();return}
  const h=new Headers(req.headers);h.set('cf-connecting-ip',req.socket.remoteAddress)
  const r=await route(new Request(url,{method:req.method,headers:h,...(body.length?{body:Buffer.concat(body)}:{})}),{...process.env,ORIGIN:origin,DB},assets)
- res.writeHead(r.status,Object.fromEntries(r.headers));res.end(await r.text())
+ const responseHeaders=Object.fromEntries(r.headers);if(r.headers.has('set-cookie'))responseHeaders['set-cookie']=r.headers.getSetCookie();res.writeHead(r.status,responseHeaders);res.end(await r.text())
  }catch{res.writeHead(400).end('Request rejected')}
 }).listen(Number(process.env.PORT||(process.argv.includes('--port')?process.argv[process.argv.indexOf('--port')+1]:3000)),process.env.BIND_ADDRESS||'127.0.0.1')

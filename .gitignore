@@ -2,3 +2,5 @@ data/
 .env*
 dist/
 *.tar.gz
+
+node_modules/

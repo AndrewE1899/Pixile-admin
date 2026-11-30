@@ -1,16 +1,24 @@
 # Pixile Control
 
-A dependency-free administrative control plane for Node 24 and SQLite, with a Cloudflare Worker build and D1-compatible queries. The console opens in a labeled, read-only sample workspace. A verified admin session opens the live workspace. The two data sources are separate.
+An administrative control plane for Node 24 and SQLite, with a Cloudflare Worker build and D1-compatible queries. The console opens in a labeled, read-only sample workspace. A verified admin session opens the live workspace. The two data sources are separate.
 
 ## Run and deploy
 
-Run `npm test`, `npm run build`, and `npm start`. Local HTTP listens on 127.0.0.1:3000. SQLite uses WAL in data/control.sqlite and restricts newly created files to the process owner. Use one application instance per persistent SQLite volume. Use SQLite online backup and periodically restore a backup into a separate instance. Protect backups and the volume with infrastructure encryption. Never commit runtime data.
+Run `npm ci`, `npm test`, `npm run build`, and `npm start`. Local HTTP listens on 127.0.0.1:3000. SQLite uses WAL in data/control.sqlite and restricts newly created files to the process owner. Use one application instance per persistent SQLite volume. Use SQLite online backup and periodically restore a backup into a separate instance. Protect backups and the volume with infrastructure encryption. Never commit runtime data.
 
 For admin.pixile.co, deploy Node 24 on a persistent host behind a TLS reverse proxy, forward only to the loopback listener, set ORIGIN=https://admin.pixile.co, and configure DNS and a valid certificate. Set PORT and DATABASE_PATH as necessary. The alternative Worker bundle is dist/server/index.js. Bind a D1 database as DB and apply migrations/0001.sql before enabling the live APIs. Scale and retention tests are outstanding.
 
 ## Identity boundary
 
-The inspected admin, study, and pulse repositories contain no Accounts implementation. Control does not store passwords or authenticate users itself. Implement the adapter on the trusted Pixile Accounts server after inspecting its actual session, MFA, revocation, and account identifiers. No upstream OAuth, OIDC, SAML, or token format is assumed.
+Pixile Control supports OpenID Connect Authorization Code with PKCE S256. Register an exact redirect URI of **https://admin.pixile.co/api/auth/callback**, scopes **openid profile**, grant type authorization_code, response type code, and client_secret_basic at **https://accounts.pixile.co/pixile**. Proposed client ID: **pixile-control**. Use the assigned ID if registration already exists. The issuer and discovery URL are pinned in src/oidc.js.
+
+Configure ORIGIN=https://admin.pixile.co, PIXILE_CLIENT_ID, PIXILE_CLIENT_SECRET and the existing AUDIT_KEY (at least 32 bytes) server-side. Bind DB or use the Node SQLite runtime. INITIAL_OWNER is only needed for an empty installation and must be the independently verified immutable owner subject. Existing grants remain authoritative. The immutable (issuer, sub) pair links to the legacy Pixile subject ID on first authorized sign-in in the same transaction as the session and audit entry. Profile fields never grant access. OIDC takes precedence when configured.
+
+The Workspace access button sends the original local route, query and fragment to GET /api/auth/login. That route stores a five-minute PKCE/state/nonce transaction bound to an HttpOnly SameSite=Lax cookie. GET /api/auth/callback consumes the transaction, verifies the ID token against discovered JWKS, checks claims and recent administrator authentication, and creates the existing secure local session. Tokens remain server-side and are discarded. Signed amr must document MFA or passkey use (mfa or passkey) and auth_time must be at most five minutes old. Confirm these claims with the issuer before activation. Fresh provider SSO can be reused within that window. Repeat sign-in through /api/auth/login to refresh administrative verification.
+
+Production acceptance: open a deep-linked admin page, complete Pixile Accounts authentication, confirm the original page and prior role, sign out of Control only, then sign back in while the provider session is fresh. Verify local-session renewal, the MFA freshness policy and issuer-side SSO in a real browser. The local OIDC tests use an isolated signed fixture issuer.
+
+### Existing signed bridge
 
 Set LOGIN_URL to the reviewed HTTPS Accounts login entry point. Store separate high-entropy BRIDGE_KEY and AUDIT_KEY values of at least 32 bytes in the deployment secret manager. Set INITIAL_OWNER to the immutable, verified Accounts subject of the nominated first owner. Confirm the subject independently. Bootstrap only runs against an empty account registry and requires a fresh MFA/passkey proof. Remove INITIAL_OWNER after initialization. Use immutable subject IDs for account records.
 

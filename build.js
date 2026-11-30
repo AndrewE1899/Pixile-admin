@@ -3,5 +3,6 @@ import {schema} from './src/core.js'
 const read=p=>readFileSync(p,'utf8')
 const assets=Object.fromEntries(['index.html','app.js','style.css'].map(n=>[n==='index.html'?'/':'/'+n,read('public/'+n)]))
 mkdirSync('dist/server',{recursive:true})
-writeFileSync('dist/server/index.js',read('src/core.js')+'\n'+read('src/http.js').replace("import {api} from './core.js'",'')+'\nconst assets='+JSON.stringify(assets)+';export default {fetch:(req,env)=>route(req,env,assets)}')
+const {build}=await import('esbuild')
+await build({stdin:{contents:"import {route} from './src/http.js';const assets="+JSON.stringify(assets)+";export default {fetch:(req,env)=>route(req,env,assets)}",resolveDir:process.cwd()},bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:'dist/server/index.js'})
 mkdirSync('migrations',{recursive:true});writeFileSync('migrations/0001.sql',schema.join(';\n')+';\n')
