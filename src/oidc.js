@@ -39,6 +39,9 @@ async function providerJson(url, options = {}) {
       const response = await fetch(target.href, {...options, headers, redirect:'manual', signal:controller.signal})
       status = response.status
       if (response.ok) return await response.json()
+      if (stage === 'token' && status === 400 && (await response.json().catch(()=>null))?.error === 'invalid_grant') {
+        reject(401,'The Pixile authorization code is invalid or expired')
+      }
       const location = response.headers.get('location')
       if (options.method === 'POST' || ![301,302,303,307,308].includes(status) || !location) break
       const next = new URL(location,target)
@@ -46,6 +49,7 @@ async function providerJson(url, options = {}) {
       target = next
     }
   } catch (err) {
+    if (err.status === 401) throw err
     console.error('Pixile OIDC upstream',stage,status,err.name)
   } finally {
     clearTimeout(timeout)

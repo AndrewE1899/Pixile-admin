@@ -4,7 +4,7 @@ The runnable baseline includes a persistent control plane, responsive sample/liv
 
 ## Integration and acceptance sequence
 
-1. Obtain the Pixile Accounts repository and its deployment owner. Inspect actual sign-in, MFA/passkey freshness, stable subject IDs, upstream logout and recovery. Implement the signed adapter in README.md. Add upstream revocation notifications to invalidate Control sessions immediately. No real identities have been imported.
+1. The production issuer and the sole allowed subject are configured. Complete an interactive Pixile Account sign-in as the designated owner, then verify upstream logout and revocation integration.
 2. Provision TLS, DNS, storage, secret bindings and immutable backup/checkpoint storage. Verify an isolated restoration and an end-to-end first-owner login. Exercise last-owner and concurrency behavior under the chosen database runtime. Test issuance, exchange and step-up with actual Accounts browsers. Establish key rotation, replay-table cleanup, session cleanup and telemetry retention.
 3. Install src/client.js in every protected service. Validate denial on suspension, revocation, maintenance, disabled credentials and policy-service outage against each real service. Wire flags, announcements and maintenance banners into those services. Register only reviewed callback destinations. Test account synchronization and policy propagation latency.
 4. Extend resource grants with service-specific administrative scopes and separate read/write grants. Add incident escalation, suspicious sign-in detection, failed-authentication event ingestion, external audit checkpoints, pagination and workspace-wide indexed search. Current search covers navigation and loaded collections.

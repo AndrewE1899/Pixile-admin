@@ -11,7 +11,7 @@ test('Local OIDC round trips use browser binding, PKCE, signature validation and
  const saved={name:'Existing developer',role:'Developer',status:'Active'}
  env.DB.sql.prepare('INSERT INTO records VALUES(?,?,?)').run('accounts','existing',JSON.stringify(saved))
  const keys=await generateKeyPair('RS256'),jwk={...await exportJWK(keys.publicKey),kid:'test'}
- let request,alter={}
+ let request,alter={},invalidCode=false
  t.mock.method(globalThis,'fetch',async(url,options)=>{
   if(url.endsWith('openid-configuration'))return Response.json({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks'})
   if(url.endsWith('/jwks'))return Response.json({keys:[jwk]})
@@ -20,6 +20,7 @@ test('Local OIDC round trips use browser binding, PKCE, signature validation and
   assert.equal(options.body.get('redirect_uri'),origin+'/api/auth/callback')
   assert.equal(options.body.get('code'),'test-code')
   assert.equal(base64url.encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(options.body.get('code_verifier'))))),request.get('code_challenge'))
+  if(invalidCode)return Response.json({error:'invalid_grant'},{status:400})
   const now=Math.floor(Date.now()/1000)
   const token=await new SignJWT({iss:issuer,sub:'existing',aud:client,exp:now+60,iat:now,preferred_username:'Real_AndrewE',nonce:request.get('nonce'),...alter}).setProtectedHeader({alg:'RS256',kid:'test'}).sign(keys.privateKey)
   return Response.json({id_token:token})
@@ -48,5 +49,7 @@ test('Local OIDC round trips use browser binding, PKCE, signature validation and
  env.PIXILE_OWNER_SUB='existing'
  assert.equal((await flow({amr:['pwd'],auth_time:1})).status,303)
  assert.equal(JSON.parse(env.DB.sql.prepare("SELECT data FROM records WHERE kind='accounts'").get().data).role,'Owner')
+ invalidCode=true
+ assert.equal((await flow()).status,401)
  for(const path of ['//external.example','/a/..//external.example','https://external.example','/api/auth/login'])assert.equal(returnPage(path,origin),'/')
 })
