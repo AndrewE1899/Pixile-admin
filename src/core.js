@@ -18,7 +18,7 @@ export function callback(value,hosts){try{const u=new URL(value);return u.protoc
 export async function api(req,e){
 try{
 const u=new URL(req.url),p=u.pathname,db=e.DB,now=Math.floor(Date.now()/1000),q=(sql,...args)=>db.prepare(sql).bind(...args),get=async(k,id)=>{const r=await q('SELECT data FROM records WHERE kind=? AND id=?',k,id).first();return r&&JSON.parse(r.data)}
-if(p==='/api/config')return configured(e)?json({connected:true,login:loginPath,mode:'oidc'}):json({connected:!!(e.BRIDGE_KEY&&e.AUDIT_KEY&&e.LOGIN_URL),login:e.LOGIN_URL||null})
+if(p==='/api/config')return configured(e)?json({connected:true,login:new URL(loginPath,e.ORIGIN).href,mode:'oidc'}):json({connected:!!(e.BRIDGE_KEY&&e.AUDIT_KEY&&e.LOGIN_URL),login:e.LOGIN_URL||null})
 if(!db||!e.AUDIT_KEY||e.AUDIT_KEY.length<32)return json({error:'Control plane requires configuration'},503)
 const method=req.method
 if(!['GET','POST'].includes(method))return json({error:'Method unavailable'},405)
