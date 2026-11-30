@@ -13,6 +13,8 @@ const reject = (status, message) => { throw Object.assign(new Error(message), {s
 const formEncode = value => new URLSearchParams({v:value}).toString().slice(2)
 const redirect = (location, cookie) => new Response(null, {status:303, headers:{location,'cache-control':'no-store','set-cookie':cookie}})
 
+export const pixileIdentityKey = sub => hash(JSON.stringify([issuer,sub]))
+
 export function configured(e) {
   return Boolean(e.ORIGIN?.startsWith('https://') && e.PIXILE_CLIENT_ID && e.PIXILE_CLIENT_SECRET && e.AUDIT_KEY?.length >= 32 && e.DB)
 }
@@ -24,13 +26,32 @@ export function returnPage(value, origin) {
   return url.pathname + url.search + url.hash
 }
 
-async function providerJson(url, options) {
-  let response
+async function providerJson(url, options = {}) {
+  const stage = options.method === 'POST' ? 'token' : url.endsWith('openid-configuration') ? 'discovery' : 'jwks'
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 8000)
+  let status = 0
   try {
-    response = await fetch(url, {...options, redirect:'error', signal:AbortSignal.timeout(8000)})
-    if (response.ok) return await response.json()
-  } catch {}
-  reject(502, 'Pixile Accounts could not complete this request. Start sign-in again.')
+    const headers = new Headers(options.headers)
+    headers.set('Accept','application/json')
+    let target = new URL(url)
+    for (let hop = 0; hop < 3; hop++) {
+      const response = await fetch(target.href, {...options, headers, redirect:'manual', signal:controller.signal})
+      status = response.status
+      if (response.ok) return await response.json()
+      const location = response.headers.get('location')
+      if (options.method === 'POST' || ![301,302,303,307,308].includes(status) || !location) break
+      const next = new URL(location,target)
+      if (next.origin !== target.origin || next.username || next.password) break
+      target = next
+    }
+  } catch (err) {
+    console.error('Pixile OIDC upstream',stage,status,err.name)
+  } finally {
+    clearTimeout(timeout)
+  }
+  console.error('Pixile OIDC request failed',stage,status)
+  reject(502,'Pixile Accounts '+stage+' is unavailable. Start sign-in again.')
 }
 
 async function discover() {
@@ -38,7 +59,7 @@ async function discover() {
   if (doc.issuer !== issuer) reject(502, 'Pixile Accounts issuer mismatch')
   for (const key of ['authorization_endpoint','token_endpoint','jwks_uri']) {
     const url = new URL(doc[key])
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash) reject(502,'Invalid issuer metadata')
+    if (url.origin !== new URL(issuer).origin || url.username || url.password || url.hash) reject(502,'Invalid issuer metadata')
   }
   for (const [field, value] of [['response_types_supported','code'],['code_challenge_methods_supported','S256'],['token_endpoint_auth_methods_supported','client_secret_basic']]) {
     if (doc[field] && !doc[field].includes(value)) reject(502,'Required OIDC capability unavailable')
@@ -54,7 +75,7 @@ export async function beginLogin(req,e,q) {
   await q("DELETE FROM records WHERE kind='oidc-flow' AND json_extract(data,'$.expires')<=?",now()).run()
   await q("INSERT INTO records VALUES('oidc-flow',?,?)",await hash(state),JSON.stringify(flow)).run()
   const auth = new URL(doc.authorization_endpoint)
-  const params = {response_type:'code',scope:'openid profile',client_id:e.PIXILE_CLIENT_ID,redirect_uri:e.ORIGIN+callbackPath,state,nonce,code_challenge_method:'S256',code_challenge:await hash(verifier),max_age:'300',claims:JSON.stringify({id_token:{auth_time:{essential:true},amr:{essential:true}}})}
+  const params = {response_type:'code',scope:'openid profile',client_id:e.PIXILE_CLIENT_ID,redirect_uri:e.ORIGIN+callbackPath,state,nonce,code_challenge_method:'S256',code_challenge:await hash(verifier)}
   for (const [key,value] of Object.entries(params)) auth.searchParams.set(key,value)
   return redirect(auth.href,cookieName+'='+binding+cookieAttributes+'; Max-Age=300')
 }
@@ -73,14 +94,13 @@ export async function finishLogin(req,e,q) {
   let claims
   try {
     const algorithms = ['RS256','PS256','ES256','EdDSA'].filter(a=>(doc.id_token_signing_alg_values_supported||['RS256']).includes(a))
-    const verified = await jwtVerify(token.id_token,createLocalJWKSet(keys),{issuer,audience:e.PIXILE_CLIENT_ID,algorithms,requiredClaims:['exp','iat','sub','nonce','auth_time'],clockTolerance:0})
+    const verified = await jwtVerify(token.id_token,createLocalJWKSet(keys),{issuer,audience:e.PIXILE_CLIENT_ID,algorithms,requiredClaims:['exp','iat','sub','nonce'],clockTolerance:0})
     claims = verified.payload
   } catch { reject(401,'ID token verification failed') }
-  if (claims.nonce!==flow.nonce || typeof claims.sub!=='string' || !claims.sub || claims.sub.length>128 || claims.iat>now() || !Number.isInteger(claims.auth_time) || claims.auth_time>now() || now()-claims.auth_time>300) reject(401,'Fresh verified identity required')
+  if (claims.nonce!==flow.nonce || typeof claims.sub!=='string' || !claims.sub || claims.sub.length>128 || claims.iat>now()) reject(401,'Invalid identity claims')
   if ((Array.isArray(claims.aud)&&claims.aud.length>1 || claims.azp!==undefined) && claims.azp!==e.PIXILE_CLIENT_ID) reject(401,'Invalid authorized party')
-  if (!Array.isArray(claims.amr) || !claims.amr.some(v=>['mfa','passkey'].includes(v))) reject(403,'Verified administrative MFA or passkey required')
-  const identityKey = await hash(JSON.stringify([issuer,claims.sub]))
-  return {identityKey,sub:claims.sub,authTime:claims.auth_time,returnTo:flow.returnTo}
+  const identityKey = await pixileIdentityKey(claims.sub)
+  return {identityKey,sub:claims.sub,authTime:claims.iat,returnTo:flow.returnTo}
 }
 
 export function completeRedirect(path,sessionCookie) {

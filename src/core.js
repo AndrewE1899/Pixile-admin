@@ -1,4 +1,4 @@
-import {configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
+import {pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
 export const groups=['accounts','roles','services','applications','security','audit','flags','analytics','communications','support','status']
 export const roles={Owner:groups,'Super Admin':groups.filter(g=>g!=='roles'),'Service Admin':['services','status'],Developer:['applications','flags'],'Security Admin':['security','audit'],Moderator:['support'],'Support Agent':['support'],User:[]}
 export const schema=[
@@ -18,7 +18,7 @@ export function callback(value,hosts){try{const u=new URL(value);return u.protoc
 export async function api(req,e){
 try{
 const u=new URL(req.url),p=u.pathname,db=e.DB,now=Math.floor(Date.now()/1000),q=(sql,...args)=>db.prepare(sql).bind(...args),get=async(k,id)=>{const r=await q('SELECT data FROM records WHERE kind=? AND id=?',k,id).first();return r&&JSON.parse(r.data)}
-if(p==='/api/config')return configured(e)?json({connected:true,login:new URL(loginPath,e.ORIGIN).href,mode:'oidc'}):json({connected:!!(e.BRIDGE_KEY&&e.AUDIT_KEY&&e.LOGIN_URL),login:e.LOGIN_URL||null})
+if(p==='/api/config')return configured(e)?json({connected:true,login:new URL(loginPath,e.ORIGIN).href,mode:'oidc'}):json({connected:false,login:null})
 if(!db||!e.AUDIT_KEY||e.AUDIT_KEY.length<32)return json({error:'Control plane requires configuration'},503)
 const method=req.method
 if(!['GET','POST'].includes(method))return json({error:'Method unavailable'},405)
@@ -38,7 +38,7 @@ if(p==='/api/v1/status'&&method==='GET'){
 }
 async function issueSession(c,initialCommands,returnTo){
 let account=await get('accounts',c.sub),commands=initialCommands
-if(!account&&c.sub===e.INITIAL_OWNER){account={name:c.sub,role:'Owner',status:'Active'};commands.push(q("INSERT INTO records VALUES('accounts',?,CASE WHEN NOT EXISTS(SELECT 1 FROM records WHERE kind='accounts') THEN ? ELSE NULL END)",c.sub,JSON.stringify(account)))}
+if(!account&&c.sub===e.PIXILE_OWNER_SUB){account={name:c.sub,role:'Owner',status:'Active'};commands.push(q("INSERT INTO records VALUES('accounts',?,CASE WHEN NOT EXISTS(SELECT 1 FROM records WHERE kind='accounts') THEN ? ELSE NULL END)",c.sub,JSON.stringify(account)))}
 if(!account||c.authTime<=(account.revokedAt||0)||account.status!=='Active'||account.role==='User')fail(403,'Admin access required')
 const token=crypto.randomUUID()+crypto.randomUUID(),csrf=crypto.randomUUID()
 commands.push(q('INSERT INTO sessions VALUES(?,?,?,?,?)',await digest(token),c.sub,now+3600,c.authTime,csrf))
@@ -51,18 +51,11 @@ if([loginPath,callbackPath].includes(p)){
  if(p===loginPath)return await beginLogin(req,e,q)
  const proof=await finishLogin(req,e,q)
  // Legacy account IDs are immutable subjects from this same Pixile Accounts authority.
+ if(!e.PIXILE_OWNER_SUB||proof.sub!==e.PIXILE_OWNER_SUB)fail(403,'This Pixile Account is not authorized for Control')
  const link=await get('oidc-link',proof.identityKey)
  const subject=link?.subject??proof.sub
  const commands=link?[]:[q("INSERT INTO records VALUES('oidc-link',?,?)",proof.identityKey,JSON.stringify({subject}))]
  return await issueSession({sub:subject,authTime:proof.authTime},commands,proof.returnTo)
-}
-if(p==='/api/session/exchange'&&method==='POST'){
-if(req.headers.get('origin')!==e.ORIGIN)fail(403,'Origin mismatch')
-const a=await read(),s=a.claims
-if(!e.BRIDGE_KEY||e.BRIDGE_KEY.length<32||typeof s!=='string'||!safe(await sign(e.BRIDGE_KEY,s),a.signature))fail(401,'Unverified identity')
-const c=JSON.parse(s)
-if(c.aud!==e.ORIGIN||!['mfa','passkey'].includes(c.assurance)||!Number.isInteger(c.authTime)||c.authTime>now||now-c.authTime>300||typeof c.nonce!=='string'||c.nonce.length<24||typeof c.sub!=='string'||!c.sub||c.sub.length>128)fail(403,'Fresh administrative verification required')
-return await issueSession(c,[q('INSERT INTO nonces VALUES(?,?)',c.nonce,now+300)])
 }
 if(['/api/v1/policy','/api/v1/heartbeat'].includes(p)&&method==='POST'){
 const id=req.headers.get('x-service-id'),service=await get('services',id||''),secret=req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
@@ -81,6 +74,8 @@ return json({allow:!maintenance&&!!account&&account.status==='Active'&&service.s
 const token=req.headers.get('cookie')?.match(/(?:^|; )__Host-pixile=([^;]+)/)?.[1]
 const session=token&&await q('SELECT * FROM sessions WHERE token=? AND expires>?',await digest(token),now).first(),admin=session&&await get('accounts',session.subject)
 if(!admin||admin.status!=='Active'||session.verified<=(admin.revokedAt||0))fail(401,'Sign in with Pixile Accounts')
+const allowedLink=e.PIXILE_OWNER_SUB&&await get('oidc-link',await pixileIdentityKey(e.PIXILE_OWNER_SUB))
+if(!allowedLink||session.subject!==allowedLink.subject||admin.role==='User')fail(403,'This Pixile Account is not authorized for Control')
 const rights=(Object.hasOwn(roles,admin.role)?roles[admin.role]:null)||((await get('roles',admin.role))?.permissions||[])
 if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,csrf:session.csrf,rights})
 if(method==='POST'&&(req.headers.get('origin')!==e.ORIGIN||req.headers.get('x-csrf-token')!==session.csrf))fail(403,'Request verification failed')
@@ -92,7 +87,6 @@ if(kind==='roles'){const custom=(await q("SELECT id,data FROM records WHERE kind
 if(kind==='audit')return json((await q('SELECT seq,stamp,actor,reason,kind,target,before,after FROM audit ORDER BY seq DESC LIMIT 500').all()).results)
 return json((await q('SELECT id,data FROM records WHERE kind=? ORDER BY id',kind).all()).results.map(r=>{let d=JSON.parse(r.data);delete d.credentialHash;return {id:r.id,...d}}))
 }
-if(now-session.verified>300)fail(403,'Reauthentication required')
 if(['audit','analytics'].includes(kind))fail(405,'Read only')
 const {id,data,reason,rotate,revoke}=await read()
 if(typeof id!=='string'||!/^[\w@.:-]{1,128}$/.test(id)||typeof reason!=='string'||!reason.trim()||reason.length>500||!data||Array.isArray(data))fail(400,'Identifier, data and reason required')
@@ -118,7 +112,7 @@ let issued
 if(rotate){if(!['services','applications'].includes(kind))fail(400,'Invalid credential target');issued=crypto.randomUUID()+crypto.randomUUID();d.credentialHash=await digest(issued)}
 const clean=v=>{if(!v)return null;let c={...v};delete c.credentialHash;return c}
 let writes=[q('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data',kind,id,JSON.stringify(d))]
-writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE (SELECT data FROM records WHERE kind=? AND id=?) IS NOT ? OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ? OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=? AND expires>unixepoch() AND verified>=unixepoch()-300)",kind,id,old?JSON.stringify(old):null,session.subject,JSON.stringify(admin),session.token))
+writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE (SELECT data FROM records WHERE kind=? AND id=?) IS NOT ? OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ? OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=? AND expires>unixepoch())",kind,id,old?JSON.stringify(old):null,session.subject,JSON.stringify(admin),session.token))
 if(!Object.hasOwn(roles,admin.role))writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records,json_each(records.data,'$.permissions') WHERE records.kind='roles' AND records.id=? AND json_each.value=?)",admin.role,kind))
 if(kind==='accounts'&&old?.role==='Owner'&&(d.role!=='Owner'||d.status!=='Active'))writes.push(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records WHERE kind='accounts' AND json_extract(data,'$.role')='Owner' AND json_extract(data,'$.status')='Active')"))
 await record(session.subject,reason,kind,id,clean(old),{...clean(d),...(rotate?{credentialRotated:true}:{})},writes)
