@@ -5,4 +5,4 @@ const assets=Object.fromEntries(['index.html','app.js','style.css'].map(n=>[n===
 mkdirSync('dist/server',{recursive:true})
 const {build}=await import('esbuild')
 await build({stdin:{contents:"import {route} from './src/http.js';const assets="+JSON.stringify(assets)+";export default {fetch:(req,env)=>route(req,env,assets)}",resolveDir:process.cwd()},bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:'dist/server/index.js'})
-mkdirSync('migrations',{recursive:true});writeFileSync('migrations/0001.sql',schema.join(';\n')+';\n')
+mkdirSync('migrations',{recursive:true});writeFileSync('migrations/0001.sql',schema.join(';\n')+';\n');mkdirSync('drizzle',{recursive:true});writeFileSync('drizzle/0001_control.sql',schema.join(';\n')+';\n')
