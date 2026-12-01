@@ -69,7 +69,7 @@ test('Public status only projects opted-in monitors, measured data and published
  const payload=await (await get()).json()
  const [studio]=payload.services
  assert.match(studio.id,/^[a-f0-9-]{36}$/)
- assert.deepEqual(studio,{id:studio.id,name:'Studio',ok:true,observedAt:now-60,latencyMs:42,uptime:50,windowSeconds:604800,checks:2})
+ assert.deepEqual(studio,{id:studio.id,name:'Studio',ok:true,observedAt:now-60})
  assert.deepEqual(payload.incidents,[{id:'public',name:'Studio upgrade',status:'Scheduled',startsAt:now,endsAt:now+120,serviceIds:[studio.id]}])
  assert.doesNotMatch(JSON.stringify(payload),/pixile\.co|internal-studio|totalAccounts|Private incident|httpStatus/)
  assert.equal((await save('pixile-accounts',{showPublic:true})).status,200)

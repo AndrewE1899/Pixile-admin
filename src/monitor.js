@@ -73,13 +73,10 @@ async function probeReport(db,monitors,since,latestSince=since){
  })
 }
 export async function publicMonitoring(db,incidents,now){
- const windowSeconds=7*86400
  const monitors=(await configuredMonitors(db)).filter(m=>m.showPublic===true&&m.publicId)
- const reports=monitors.length?await probeReport(db,monitors,now-windowSeconds,now-retention):[]
+ const reports=monitors.length?await probeReport(db,monitors,now-retention):[]
  const services=reports.map(m=>({
-  id:m.publicId,name:m.name,ok:m.latest?.ok??null,observedAt:m.latest?.observedAt??null,
-  latencyMs:m.latest?.latencyMs??null,uptime:m.checks?100*m.successes/m.checks:null,
-  windowSeconds,checks:m.checks
+  id:m.publicId,name:m.name,ok:m.latest?.ok??null,observedAt:m.latest?.observedAt??null
  }))
  return {incidents:incidents.map(({id,name,status,startsAt,endsAt,service})=>({
   id,name,status,startsAt,endsAt,
