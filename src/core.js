@@ -1,4 +1,4 @@
-import {validMonitorURL,runDueChecks,monitoringReport} from './monitor.js'
+import {validMonitorURL,runDueChecks,monitoringReport,publicMonitoring,accountsMonitor} from './monitor.js'
 import {pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
 export const groups=['accounts','roles','services','applications','security','audit','flags','analytics','communications','support','status']
 export const roles={Owner:groups,'Super Admin':groups.filter(g=>g!=='roles'),'Service Admin':['services','status'],Developer:['applications','flags'],'Security Admin':['security','audit'],Moderator:['support'],'Support Agent':['support'],User:[]}
@@ -39,7 +39,7 @@ await db.batch([q("INSERT INTO audit(stamp,actor,reason,kind,target,before,after
 }
 if(p==='/api/v1/status'&&method==='GET'){
  const published=(await q("SELECT id,data FROM records WHERE kind='status'").all()).results.map(r=>({id:r.id,...JSON.parse(r.data)})).filter(r=>r.public===true)
- return json({incidents:published.map(({id,name,status,startsAt,endsAt})=>({id,name,status,startsAt,endsAt}))})
+ return json(await publicMonitoring(db,published,now))
 }
 async function issueSession(c,initialCommands,returnTo){
 let account=await get('accounts',c.sub),commands=initialCommands
@@ -102,10 +102,20 @@ const {id,data,reason,rotate,revoke}=await read()
 if(typeof id!=='string'||!/^[\w@.:-]{1,128}$/.test(id)||typeof reason!=='string'||!reason.trim()||reason.length>500||!data||Array.isArray(data))fail(400,'Identifier, data and reason required')
 const old=await get(kind,id),d={...old}
 if(typeof data!=='object')fail(400,'Invalid configuration')
-const fields={monitors:['name','url','status'],accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
+const fields={monitors:['name','url','status','showPublic','service'],accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
 for(const [k,v] of Object.entries(data)){if(!fields[kind].includes(k))fail(400,'Unsupported field');d[k]=v}
+if(kind==='monitors'){
+ if(Object.hasOwn(data,'showPublic')&&typeof data.showPublic!=='boolean')fail(400,'Invalid public status setting')
+ if((Object.hasOwn(data,'showPublic')&&data.showPublic!==(old?.showPublic===true)||old?.showPublic===true)&&admin.role!=='Owner')fail(403,'Owner authorization required')
+ if(id===accountsMonitor.id){
+  if(admin.role!=='Owner')fail(403,'Owner authorization required')
+  Object.assign(d,{name:accountsMonitor.name,url:accountsMonitor.url,status:'Active'})
+ }
+ if(!validMonitorURL(d.url,e.MONITOR_HOSTS)||!['Active','Disabled'].includes(d.status))fail(400,'Use an approved HTTPS health URL without a query, fragment, or credentials')
+ if(d.service&&(typeof d.service!=='string'||!await get('services',d.service)))fail(400,'Unknown linked service')
+ if(d.showPublic===true&&!d.publicId)d.publicId=crypto.randomUUID()
+}
 if(typeof d.name!=='string'||!d.name.trim()||d.name.length>200)fail(400,'Name required')
-if(kind==='monitors'&&(id==='pixile-accounts'||!validMonitorURL(d.url,e.MONITOR_HOSTS)||!['Active','Disabled'].includes(d.status)))fail(400,'Use an approved HTTPS health URL without a query, fragment, or credentials')
 if(d.callback&&!callback(d.callback,(e.CALLBACK_HOSTS||'').split(',')))fail(400,'Callback must match an approved HTTPS host')
 if(kind==='roles'&&(id in Object.prototype||Object.hasOwn(roles,id)||!Array.isArray(d.permissions)||d.permissions.some(g=>!groups.includes(g))))fail(400,'Invalid custom role')
 if(kind==='accounts'){
