@@ -1,6 +1,6 @@
 # Pixile Control
 
-An administrative control plane for Node 24 and SQLite, with a Cloudflare Worker build and D1-compatible queries. The console opens in a labeled, read-only sample workspace. A verified admin session opens the live workspace. The two data sources are separate.
+An administrative control plane for Node 24 and SQLite, with a Cloudflare Worker build and D1-compatible queries. Visitors see the sign-in page until the server verifies their Pixile session and workspace access.
 
 ## Run and deploy
 

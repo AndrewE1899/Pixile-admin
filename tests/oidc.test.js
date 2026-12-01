@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {SignJWT,generateKeyPair,exportJWK,base64url} from 'jose'
+import {route} from '../src/http.js'
 import {api} from '../src/core.js'
 import {database} from '../src/sqlite.js'
 import {issuer,returnPage} from '../src/oidc.js'
@@ -32,8 +33,8 @@ test('Local OIDC round trips use browser binding, PKCE, signature validation and
   assert.equal(request.get('code_challenge_method'),'S256');assert.equal(request.get('scope'),'openid profile');assert.equal(request.get('prompt'),null);assert.equal(request.has('max_age'),false);assert.equal(request.has('claims'),false)
   const url=origin+'/api/auth/callback?code=test-code&state='+request.get('state')
   assert.equal((await api(new Request(url),env)).status,400)
-  const cb=()=>api(new Request(url,{headers:{cookie:start.headers.get('set-cookie').split(';')[0]}}),env)
-  const r=await cb();assert.equal((await cb()).status,400);return r
+  const cb=()=>route(new Request(url,{headers:{cookie:start.headers.get('set-cookie').split(';')[0]}}),env,{})
+  const r=await cb();if(r.status===403)assert.match(await r.clone().text(),/<h1>Access denied<\/h1>/);assert.equal((await cb()).status,400);return r
  }
  env.DB.sql.prepare('INSERT INTO records VALUES(?,?,?)').run('accounts','unknown',JSON.stringify({...saved,role:'Owner'}))
  for(let i=0;i<2;i++){

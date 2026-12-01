@@ -12,4 +12,4 @@ The runnable baseline includes a persistent control plane, responsive sample/liv
 6. Connect service heartbeats and public status consumers. Add independent scheduled availability probes and alert routing. Collect consent-appropriate activity events before enabling true active-user metrics, retention, growth, adoption or uptime percentages. The live activity chart remains empty until a real series is available. Live telemetry supports per-minute request, error and latency reports.
 7. Add typed ticket workflows, intake, ownership, and categories for bugs, abuse and feature requests. Expand forms for the individual resource types and run browser accessibility, mobile, load, disaster recovery, and security acceptance testing before enabling real administrative traffic.
 
-The default sample workspace is read-only. Its statistics, identities, activity history and availability are illustrative fixtures. No connection to a Pixile production service or custom domain has been verified.
+The console requires an authorized Pixile Account session.

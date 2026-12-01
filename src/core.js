@@ -79,9 +79,9 @@ return json({allow:!maintenance&&!!account&&account.status==='Active'&&service.s
 }
 const token=req.headers.get('cookie')?.match(/(?:^|; )__Host-pixile=([^;]+)/)?.[1]
 const session=token&&await q('SELECT * FROM sessions WHERE token=? AND expires>?',await digest(token),now).first(),admin=session&&await get('accounts',session.subject)
-if(!admin||admin.status!=='Active'||session.verified<=(admin.revokedAt||0))fail(401,'Sign in with Pixile Accounts')
+if(!session||session.verified<=(admin?.revokedAt||0))fail(401,'Sign in with Pixile Accounts')
 const allowedLink=e.PIXILE_OWNER_SUB&&await get('oidc-link',await pixileIdentityKey(e.PIXILE_OWNER_SUB))
-if(!allowedLink||session.subject!==allowedLink.subject||admin.role==='User')fail(403,'This Pixile Account is not authorized for Control')
+if(!admin||admin.status!=='Active'||!allowedLink||session.subject!==allowedLink.subject||admin.role==='User')fail(403,'This Pixile Account is not authorized for Control')
 const rights=(Object.hasOwn(roles,admin.role)?roles[admin.role]:null)||((await get('roles',admin.role))?.permissions||[])
 if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,csrf:session.csrf,rights})
 if(method==='POST'&&(req.headers.get('origin')!==e.ORIGIN||req.headers.get('x-csrf-token')!==session.csrf))fail(403,'Request verification failed')

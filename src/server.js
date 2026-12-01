@@ -5,7 +5,7 @@ import {route} from './http.js'
 process.umask(0o077)
 mkdirSync('data',{recursive:true})
 const DB=database(process.env.DATABASE_PATH||'data/control.sqlite')
-const assets=Object.fromEntries(['index.html','app.js','style.css'].map(n=>[n==='index.html'?'/':'/'+n,readFileSync('public/'+n,'utf8')]))
+const assets=Object.fromEntries(['index.html','app.js','gate.js','style.css'].map(n=>[n==='index.html'?'/':'/'+n,readFileSync('public/'+n,'utf8')]))
 http.createServer(async(req,res)=>{
  try{
  const origin=process.env.ORIGIN||'http://localhost:3000'
