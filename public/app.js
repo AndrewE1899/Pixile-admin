@@ -32,10 +32,14 @@ function health(id){const samples=records('analytics').filter(v=>v.service===id)
 function monitorForm(m){
  if(!session)return signIn()
  if(!live||!session.rights.includes('services'))return access()
- modal(m?'Edit monitor':'Add monitor','<form class="form" id="monitorForm"><label>Service name<input id="monitorName" maxlength="200" required value="'+esc(m?.name||'')+'"></label><label>Health URL<input type="url" id="monitorURL" required placeholder="https://service.pixile.co/health" value="'+esc(m?.url||'')+'"></label><p>Use an HTTPS endpoint that returns a successful status when the service is available.</p><button class="btn primary">Save monitor</button>'+(m?' <button type="button" class="btn" id="stopMonitor">Stop monitoring</button>':'')+'<p role="status" id="monitorMessage"></p></form>')
+ const builtin=m?.id==='pixile-accounts'
+ const owner=session.role==='Owner'
+ const readonly=builtin?' readonly':''
+ const publicSetting=owner?'<label><span><input type="checkbox" id="monitorPublic" '+(m?.showPublic===true?'checked':'')+'> Show on public status page</span><small>The display name and check results will be public.</small></label>':''
+ modal(m?'Edit monitor':'Add monitor','<form class="form" id="monitorForm"><label>Service name<input id="monitorName" maxlength="200" required'+readonly+' value="'+esc(m?.name||'')+'"></label><label>Health URL<input type="url" id="monitorURL" required'+readonly+' placeholder="https://service.pixile.co/health" value="'+esc(m?.url||'')+'"></label><label>Linked Control service ID <small>Optional. Applies service-scoped maintenance to this monitor.</small><input id="monitorService" value="'+esc(m?.service||'')+'"></label>'+publicSetting+'<p>Use an HTTPS endpoint that returns a successful status when the service is available.</p><button class="btn primary">Save monitor</button>'+(m&&!builtin?' <button type="button" class="btn" id="stopMonitor">Stop monitoring</button>':'')+'<p role="status" id="monitorMessage"></p></form>')
  const save=async status=>{
   try{
-   await api('/api/records/monitors',{id:m?.id||crypto.randomUUID(),data:{name:$('#monitorName').value.trim(),url:new URL($('#monitorURL').value).href,status},reason:status==='Disabled'?'Stopped service monitoring':m?'Updated service monitor':'Added service monitor'})
+   await api('/api/records/monitors',{id:m?.id||crypto.randomUUID(),data:{name:$('#monitorName').value.trim(),url:new URL($('#monitorURL').value).href,status,service:$('#monitorService').value.trim(),...(owner?{showPublic:status==='Active'&&$('#monitorPublic').checked}:{})},reason:status==='Disabled'?'Stopped service monitoring':m?'Updated service monitor':'Added service monitor'})
    dialog.close();await go(page)
    if(status==='Active'){await api('/api/v1/monitor-tick',{});await loadReport();render()}
   }catch(err){if(dialog.open)$('#monitorMessage').textContent=err.message;else modal('Monitor check failed','<p>'+esc(err.message)+'</p>')}
@@ -49,7 +53,7 @@ function liveHealth(){
   const status=!v?'Awaiting check':stale?'Stale':v.ok?'Operational':'Down'
   const check=v?(v.httpStatus?'HTTP '+v.httpStatus:'Connection failed')+' · '+v.latencyMs+' ms · '+new Date(v.observedAt*1000).toLocaleString():'No observations yet'
   const stats=m.checks?' · '+(100*m.successes/m.checks).toFixed(1)+'% uptime over '+m.checks+' checks':''
-  return '<div class="serviceRow">'+tint('pulse',i%4)+'<div><strong>'+esc(m.name)+'</strong><small>'+esc(m.url)+'</small><small>'+esc(check+stats)+'</small>'+(m.id!=='pixile-accounts'?'<button class="link" data-monitor="'+esc(m.id)+'">Edit monitor</button>':'')+'</div><span class="badge '+(status==='Operational'?'':'amber')+'">'+status+'</span></div>'
+  return '<div class="serviceRow">'+tint('pulse',i%4)+'<div><strong>'+esc(m.name)+'</strong><small>'+esc(m.url)+'</small><small>'+esc(check+stats)+'</small>'+(m.showPublic===true?'<small>Shown on public status page</small>':'')+((m.id!=='pixile-accounts'||session.role==='Owner')?'<button class="link" data-monitor="'+esc(m.id)+'">Edit monitor</button>':'')+'</div><span class="badge '+(status==='Operational'?'':'amber')+'">'+status+'</span></div>'
  }).join('')
  return '<section class="panel monitorPanel"><div class="panelhead"><div><h2>Service health</h2><p>HTTPS availability checks</p></div><button class="btn" data-add-monitor>+ Add monitor</button></div><div class="services">'+items+'</div></section>'
 }
