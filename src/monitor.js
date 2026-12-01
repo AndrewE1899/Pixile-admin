@@ -1,3 +1,4 @@
+import {isWindow,applies,phase,targetsOf} from './maintenance.js'
 const interval=300
 const retention=30*86400
 const accountsURL='https://accounts.pixile.co/pixile/control-metrics'
@@ -40,11 +41,12 @@ export async function sampleMonitors(e,now=Math.floor(Date.now()/1000)){
  async function claim(id){
   return db.prepare("INSERT INTO records VALUES('monitor-clock',?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE CAST(records.data AS INTEGER)<=? RETURNING id").bind(id,String(now),now-interval).first()
  }
+ const windows=(await db.prepare("SELECT data FROM records WHERE kind='status'").all()).results.map(r=>JSON.parse(r.data)).filter(isWindow)
  async function check(m){
   if(!validMonitorURL(m.url,e.MONITOR_HOSTS)||!await claim(m.id+'|'+m.url))return
   const observedAt=now+Math.floor((Date.now()-started)/1000)
   const {status,latencyMs}=await fetchCheck(m.url,{},false)
-  await save(db,'probe',m.id+'|'+now,{service:m.id,url:m.url,observedAt,httpStatus:status,ok:status>=200&&status<300,latencyMs})
+  await save(db,'probe',m.id+'|'+now,{service:m.id,url:m.url,observedAt,planned:windows.some(w=>applies(w,observedAt,m.id,m.service)),httpStatus:status,ok:status>=200&&status<300,latencyMs})
  }
  // Four concurrent probes keep long-running checks within the Worker connection budget.
  for(let i=0;i<monitors.length;i+=4)await Promise.all(monitors.slice(i,i+4).map(check))
@@ -64,12 +66,14 @@ async function probeReport(db,monitors,since,latestSince=since){
  COUNT(CASE WHEN json_extract(data,'$.observedAt')>=? THEN 1 END) checks,
  SUM(CASE WHEN json_extract(data,'$.observedAt')>=? THEN json_extract(data,'$.ok') ELSE 0 END) successes,
  AVG(CASE WHEN json_extract(data,'$.observedAt')>=? THEN json_extract(data,'$.latencyMs') END) meanMs,
+ COUNT(CASE WHEN json_extract(data,'$.observedAt')>=? AND json_extract(data,'$.planned')=0 THEN 1 END) adjustedChecks,
+ COUNT(CASE WHEN json_extract(data,'$.observedAt')>=? AND json_extract(data,'$.planned')=0 AND json_extract(data,'$.ok')=1 THEN 1 END) adjustedSuccesses,
  data latest,MAX(json_extract(data,'$.observedAt')) lastTime FROM records
- WHERE kind='probe' AND json_extract(data,'$.observedAt')>=? GROUP BY service,url`).bind(since,since,since,latestSince).all()
+ WHERE kind='probe' AND json_extract(data,'$.observedAt')>=? GROUP BY service,url`).bind(since,since,since,since,since,latestSince).all()
  return monitors.map(m=>{
   const r=summary.results.find(s=>s.service===m.id&&s.url===m.url)
   if(!r)return {...m,checks:0}
-  return {...m,checks:r.checks,successes:r.successes,meanMs:Math.round(r.meanMs),latest:JSON.parse(r.latest)}
+  return {...m,checks:r.checks,successes:r.successes,adjustedChecks:r.adjustedChecks,adjustedSuccesses:r.adjustedSuccesses,meanMs:Math.round(r.meanMs),latest:JSON.parse(r.latest)}
  })
 }
 export async function publicMonitoring(db,incidents,now){
@@ -78,10 +82,9 @@ export async function publicMonitoring(db,incidents,now){
  const services=reports.map(m=>({
   id:m.publicId,name:m.name,ok:m.latest?.ok??null,observedAt:m.latest?.observedAt??null
  }))
- return {incidents:incidents.map(({id,name,status,startsAt,endsAt,service})=>({
-  id,name,status,startsAt,endsAt,
-  serviceIds:service?monitors.filter(m=>m.id===service||m.service===service).map(m=>m.publicId):null
- })),services}
+ const scope=r=>targetsOf(r).length?monitors.filter(m=>targetsOf(r).includes(m.id)||targetsOf(r).includes(m.service)).map(m=>m.publicId):null
+ const maintenance=incidents.filter(isWindow).map(r=>({id:r.id,name:r.name,description:r.description||'',impact:r.impact||'',phase:phase(r,now),startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)}))
+ return {incidents:incidents.filter(r=>!isWindow(r)||r.status==='Scheduled').map(r=>({id:r.id,name:r.name,status:r.status,startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)})),services,maintenance}
 }
 export async function monitoringReport(db,days){
  const since=Math.floor(Date.now()/1000)-days*86400

@@ -1,3 +1,4 @@
+import {changeWindow,applies,isWindow} from './maintenance.js'
 import {validMonitorURL,runDueChecks,monitoringReport,publicMonitoring,accountsMonitor} from './monitor.js'
 import {pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
 export const groups=['accounts','roles','services','applications','security','audit','flags','analytics','communications','support','status']
@@ -73,7 +74,7 @@ if(p.endsWith('/heartbeat')){
 }
 const account=await get('accounts',b.subject||'')
 const list=async k=>(await q('SELECT id,data FROM records WHERE kind=?',k).all()).results.map(r=>({id:r.id,...JSON.parse(r.data)}))
-const maintenance=(await list('status')).some(s=>s.status==='Scheduled'&&(!s.service||s.service===id)&&s.startsAt<=now&&s.endsAt>now)
+const maintenance=(await list('status')).some(s=>applies(s,now,id))
 return json({allow:!maintenance&&!!account&&account.status==='Active'&&service.status==='Active'&&!account.restrictions?.includes(id)&&Number.isInteger(b.sessionIssuedAt)&&b.sessionIssuedAt<=now&&b.sessionIssuedAt>(account.revokedAt||0),flags:Object.fromEntries(await Promise.all((await list('flags')).map(async f=>[f.id,f.status==='Active'&&(!f.betaOnly||!!account?.beta)&&(!f.targets?.length||f.targets.includes(b.subject))&&parseInt((await digest(f.id+':'+b.subject)).slice(0,8),16)%100<(f.rollout??100)]))),announcements:(await list('communications')).filter(a=>a.status==='Published'&&(!a.service||a.service===id)),maintenance:maintenance||service.status==='Maintenance'})
 }
 const token=req.headers.get('cookie')?.match(/(?:^|; )__Host-pixile=([^;]+)/)?.[1]
@@ -98,12 +99,17 @@ if(kind==='audit')return json((await q('SELECT seq,stamp,actor,reason,kind,targe
 return json((await q('SELECT id,data FROM records WHERE kind=? ORDER BY id',kind).all()).results.map(r=>{let d=JSON.parse(r.data);delete d.credentialHash;return {id:r.id,...d}}))
 }
 if(['audit','analytics'].includes(kind))fail(405,'Read only')
-const {id,data,reason,rotate,revoke}=await read()
+const {id,data,reason,rotate,revoke,maintenanceAction,revision}=await read()
 if(typeof id!=='string'||!/^[\w@.:-]{1,128}$/.test(id)||typeof reason!=='string'||!reason.trim()||reason.length>500||!data||Array.isArray(data))fail(400,'Identifier, data and reason required')
-const old=await get(kind,id),d={...old}
+const old=await get(kind,id);let d={...old}
 if(typeof data!=='object')fail(400,'Invalid configuration')
 const fields={monitors:['name','url','status','showPublic','service'],accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
-for(const [k,v] of Object.entries(data)){if(!fields[kind].includes(k))fail(400,'Unsupported field');d[k]=v}
+if(kind==='status'&&maintenanceAction){
+ if((old?.revision??0)!==revision)fail(409,'Maintenance changed. Reopen the event to edit the latest version.')
+ d=changeWindow(old,data,maintenanceAction,now)
+}else{
+ if(kind==='status'&&old?.type==='maintenance')fail(400,'Use the maintenance editor')
+ for(const [k,v] of Object.entries(data)){if(!fields[kind].includes(k))fail(400,'Unsupported field');d[k]=v}
 if(kind==='monitors'){
  if(Object.hasOwn(data,'showPublic')&&typeof data.showPublic!=='boolean')fail(400,'Invalid public status setting')
  if((Object.hasOwn(data,'showPublic')&&data.showPublic!==(old?.showPublic===true)||old?.showPublic===true)&&admin.role!=='Owner')fail(403,'Owner authorization required')
@@ -114,6 +120,7 @@ if(kind==='monitors'){
  if(!validMonitorURL(d.url,e.MONITOR_HOSTS)||!['Active','Disabled'].includes(d.status))fail(400,'Use an approved HTTPS health URL without a query, fragment, or credentials')
  if(d.service&&(typeof d.service!=='string'||!await get('services',d.service)))fail(400,'Unknown linked service')
  if(d.showPublic===true&&!d.publicId)d.publicId=crypto.randomUUID()
+}
 }
 if(typeof d.name!=='string'||!d.name.trim()||d.name.length>200)fail(400,'Name required')
 if(d.callback&&!callback(d.callback,(e.CALLBACK_HOSTS||'').split(',')))fail(400,'Callback must match an approved HTTPS host')
