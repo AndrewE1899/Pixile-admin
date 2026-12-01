@@ -33,3 +33,11 @@ Sign-in uses the standard Pixile Accounts session. The local session lasts one h
 Limit inbound request sizes at the edge. Apply deployment-level rate limits and DDoS controls. The built-in minute rate limiter uses the Cloudflare client address in Workers and the socket peer in Node. Behind a Node reverse proxy all requests share the proxy budget. Secure the trusted ingress before enabling forwarded client attribution. Rotate secrets using an explicit change window. Bridge key replacement invalidates outstanding proofs. Audit key changes require versioned verification of the old segments.
 
 See CONTINUATION.md for remaining production work and acceptance steps.
+
+## Service health monitoring
+
+In the live workspace, choose **Service health → Add monitor**. Supply a name and a public HTTPS endpoint that returns HTTP 2xx when available. Use **Edit monitor** to change or stop a check. The built-in Pixile Accounts monitor checks its OIDC discovery endpoint. Pixile hosts are accepted by default. Add reviewed external public hostnames to the server setting MONITOR_HOSTS (comma-separated). Probes send no credentials, follow no redirects, and time out after 6.5 seconds.
+
+GitHub Actions requests due checks every five minutes. The hosted Worker also requests due checks when the console opens. The tick endpoint accepts no target or credentials from its caller, suppresses duplicate probes and returns no measurements. Scheduled jobs can be delayed. Control marks readings older than 15 minutes stale. Uptime is the fraction of successful samples in the selected 7- or 30-day window. A missing observation contributes neither successes nor failures. Records are retained for 30 days.
+
+Control reads aggregate counts from the fixed HTTPS endpoint /pixile/control-metrics at accounts.pixile.co using its existing server-side Pixile client credentials. Total accounts counts registered Pixile subjects. Active users counts distinct registered subjects with at least one unexpired session matching the current credential version. Count history retains the last observation each hour. Only authorized Control sessions with service permissions can read the monitoring report.

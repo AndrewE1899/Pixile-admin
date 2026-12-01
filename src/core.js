@@ -1,3 +1,4 @@
+import {validMonitorURL,runDueChecks,monitoringReport} from './monitor.js'
 import {pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
 export const groups=['accounts','roles','services','applications','security','audit','flags','analytics','communications','support','status']
 export const roles={Owner:groups,'Super Admin':groups.filter(g=>g!=='roles'),'Service Admin':['services','status'],Developer:['applications','flags'],'Security Admin':['security','audit'],Moderator:['support'],'Support Agent':['support'],User:[]}
@@ -27,6 +28,10 @@ const ip=req.headers.get('cf-connecting-ip')||'local',bucket=Math.floor(now/60)
 const rate=await q('INSERT INTO rates VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1 RETURNING n',bucket+'-'+await digest(ip)).first()
 if(rate.n>180)fail(429,'Rate limit exceeded')
 if(rate.n===1)await q('DELETE FROM rates WHERE CAST(substr(id,1,instr(id,\'-\')-1) AS INTEGER)<?',bucket-2).run()
+if(p==='/api/v1/monitor-tick'&&method==='POST'){
+ await runDueChecks(e)
+ return json({ok:true})
+}
 const read=async()=>{const raw=await req.text();if(raw.length>16384)fail(413,'Request too large');try{return JSON.parse(raw)}catch{fail(400,'Invalid JSON')}}
 async function record(actor,reason,kind,id,before,after,commands){
 const prev=(await q('SELECT mac FROM audit ORDER BY seq DESC LIMIT 1').first())?.mac||'',values=[now,actor,reason,kind,id,JSON.stringify(before),JSON.stringify(after),prev],mac=await sign(e.AUDIT_KEY,JSON.stringify(values))
@@ -80,8 +85,13 @@ const rights=(Object.hasOwn(roles,admin.role)?roles[admin.role]:null)||((await g
 if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,csrf:session.csrf,rights})
 if(method==='POST'&&(req.headers.get('origin')!==e.ORIGIN||req.headers.get('x-csrf-token')!==session.csrf))fail(403,'Request verification failed')
 if(p==='/api/logout'&&method==='POST'){await q('DELETE FROM sessions WHERE token=?',session.token).run();return json({ok:true},200,{'Set-Cookie':'__Host-pixile=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'})}
+if(p==='/api/monitoring'&&method==='GET'){
+ if(!rights.includes('services'))fail(403,'Service permission required')
+ return json(await monitoringReport(db,u.searchParams.get('days')==='30'?30:7))
+}
 const kind=p.match(/^\/api\/records\/(\w+)$/)?.[1]
-if(!groups.includes(kind)||!rights.includes(kind))fail(403,'Permission required')
+const permission=kind==='monitors'?'services':kind
+if(!groups.includes(permission)||!rights.includes(permission))fail(403,'Permission required')
 if(method==='GET'){
 if(kind==='roles'){const custom=(await q("SELECT id,data FROM records WHERE kind='roles'").all()).results;return json([...Object.entries(roles).map(([id,permissions])=>({id,name:id,permissions,status:'Built-in'})),...custom.map(r=>({id:r.id,...JSON.parse(r.data)}))])}
 if(kind==='audit')return json((await q('SELECT seq,stamp,actor,reason,kind,target,before,after FROM audit ORDER BY seq DESC LIMIT 500').all()).results)
@@ -92,9 +102,10 @@ const {id,data,reason,rotate,revoke}=await read()
 if(typeof id!=='string'||!/^[\w@.:-]{1,128}$/.test(id)||typeof reason!=='string'||!reason.trim()||reason.length>500||!data||Array.isArray(data))fail(400,'Identifier, data and reason required')
 const old=await get(kind,id),d={...old}
 if(typeof data!=='object')fail(400,'Invalid configuration')
-const fields={accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
+const fields={monitors:['name','url','status'],accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
 for(const [k,v] of Object.entries(data)){if(!fields[kind].includes(k))fail(400,'Unsupported field');d[k]=v}
 if(typeof d.name!=='string'||!d.name.trim()||d.name.length>200)fail(400,'Name required')
+if(kind==='monitors'&&(id==='pixile-accounts'||!validMonitorURL(d.url,e.MONITOR_HOSTS)||!['Active','Disabled'].includes(d.status)))fail(400,'Use an approved HTTPS health URL without a query, fragment, or credentials')
 if(d.callback&&!callback(d.callback,(e.CALLBACK_HOSTS||'').split(',')))fail(400,'Callback must match an approved HTTPS host')
 if(kind==='roles'&&(id in Object.prototype||Object.hasOwn(roles,id)||!Array.isArray(d.permissions)||d.permissions.some(g=>!groups.includes(g))))fail(400,'Invalid custom role')
 if(kind==='accounts'){
@@ -113,7 +124,7 @@ if(rotate){if(!['services','applications'].includes(kind))fail(400,'Invalid cred
 const clean=v=>{if(!v)return null;let c={...v};delete c.credentialHash;return c}
 let writes=[q('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data',kind,id,JSON.stringify(d))]
 writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE (SELECT data FROM records WHERE kind=? AND id=?) IS NOT ? OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ? OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=? AND expires>unixepoch())",kind,id,old?JSON.stringify(old):null,session.subject,JSON.stringify(admin),session.token))
-if(!Object.hasOwn(roles,admin.role))writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records,json_each(records.data,'$.permissions') WHERE records.kind='roles' AND records.id=? AND json_each.value=?)",admin.role,kind))
+if(!Object.hasOwn(roles,admin.role))writes.unshift(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records,json_each(records.data,'$.permissions') WHERE records.kind='roles' AND records.id=? AND json_each.value=?)",admin.role,permission))
 if(kind==='accounts'&&old?.role==='Owner'&&(d.role!=='Owner'||d.status!=='Active'))writes.push(q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM records WHERE kind='accounts' AND json_extract(data,'$.role')='Owner' AND json_extract(data,'$.status')='Active')"))
 await record(session.subject,reason,kind,id,clean(old),{...clean(d),...(rotate?{credentialRotated:true}:{})},writes)
 return json({ok:true,...(issued?{credential:issued}:{})})

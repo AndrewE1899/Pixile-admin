@@ -1,0 +1,13 @@
+name: Sample Pixile service health
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Request due checks
+        run: curl --fail --silent --show-error --max-time 90 --retry 1 --header 'Content-Type: application/json' --data '{}' https://admin.pixile.co/api/v1/monitor-tick
