@@ -36,3 +36,26 @@ test('Owner manages published maintenance, while probes retain raw and adjusted 
  assert.equal((await feed()).incidents.length,0)
  assert.equal(db.sql.prepare("SELECT count(*) n FROM audit WHERE kind='status'").get().n,7)
 })
+
+test('Manual outages append updates, reject stale writes and publish only scoped records',async()=>{
+ const origin='https://admin.pixile.co',db=database(':memory:'),now=Math.floor(Date.now()/1000)
+ const e={DB:db,ORIGIN:origin,AUDIT_KEY:'a'.repeat(40),PIXILE_OWNER_SUB:'owner'}
+ const insert=(kind,id,data)=>db.sql.prepare('INSERT INTO records VALUES(?,?,?)').run(kind,id,JSON.stringify(data))
+ insert('accounts','owner',{name:'Owner',role:'Owner',status:'Active'})
+ insert('oidc-link',await pixileIdentityKey('owner'),{subject:'owner'})
+ db.sql.prepare('INSERT INTO sessions VALUES(?,?,?,?,?)').run(await digest('s'),'owner',now+3600,now-60,'csrf')
+ const write=(id,outageAction,revision,data)=>api(new Request(origin+'/api/records/status',{method:'POST',headers:{origin,'Content-Type':'application/json',cookie:'__Host-pixile=s','X-CSRF-Token':'csrf'},body:JSON.stringify({id,outageAction,revision,data,reason:'Service update'})}),e)
+ const feed=async()=> (await (await api(new Request(origin+'/api/v1/status'),e)).json()).incidents
+ for(const visible of [true,false]){
+  const id=String(visible)
+  insert('monitors',id,{name:'Service',url:'https://test.pixile.co/',status:'Active',publicId:'public-'+id,showPublic:visible})
+  assert.equal((await write(id,'report',0,{name:'Unavailable',status:'Investigating',public:true,service:id,message:'Investigating failures'})).status,200)
+ }
+ assert.equal((await feed()).length,1)
+ assert.deepEqual((await feed())[0].serviceIds,['public-true'])
+ const data={status:'Resolved',message:'Service restored'}
+ assert.equal((await write('true','update',0,data)).status,409)
+ assert.equal((await write('true','update',1,data)).status,200)
+ assert.deepEqual((await feed())[0].updates.map(u=>u.status),['Investigating','Resolved'])
+ assert.equal((await write('true','update',2,data)).status,409)
+})

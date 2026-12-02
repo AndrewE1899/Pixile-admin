@@ -119,15 +119,28 @@ if(kind==='audit')return json((await q('SELECT seq,stamp,actor,reason,kind,targe
 return json((await q('SELECT id,data FROM records WHERE kind=? ORDER BY id',kind).all()).results.map(r=>{let d=JSON.parse(r.data);delete d.credentialHash;return {id:r.id,...d}}))
 }
 if(['audit','analytics'].includes(kind))fail(405,'Read only')
-const {id,data,reason,rotate,revoke,maintenanceAction,revision}=await read()
+const {id,data,reason,rotate,revoke,outageAction,maintenanceAction,revision}=await read()
 if(typeof id!=='string'||!/^[\w@.:-]{1,128}$/.test(id)||typeof reason!=='string'||!reason.trim()||reason.length>500||!data||Array.isArray(data))fail(400,'Identifier, data and reason required')
 const old=await get(kind,id);let d={...old}
 if(typeof data!=='object')fail(400,'Invalid configuration')
 const fields={monitors:['name','url','status','showPublic','service'],accounts:['name','role','status','restrictions','beta'],services:['name','callback','status'],applications:['name','callback','status'],roles:['name','permissions'],flags:['name','status','rollout','targets','betaOnly'],communications:['name','body','service','status'],support:['name','status'],security:['name','status'],status:['name','status','public','service','startsAt','endsAt']}
-if(kind==='status'&&maintenanceAction){
+if(kind==='status'&&outageAction){
+ const stages=['Investigating','Identified','Monitoring','Resolved']
+ if(typeof data.message!=='string'||!data.message.trim()||data.message.length>1000||!stages.includes(data.status))fail(400,'Choose a stage and enter an update of up to 1000 characters')
+ if(outageAction==='report'){
+  if(old||data.status!=='Investigating')fail(409,'Outage already exists or invalid initial stage')
+  if(data.service!==accountsMonitor.id&&!await get('monitors',data.service))fail(400,'Choose a monitored service')
+  d={type:'outage',name:data.name,service:data.service,public:data.public===true,startsAt:now,updates:[],revision:0}
+ }else if(outageAction!=='update'||old?.type!=='outage'||old.status==='Resolved'||revision!==old.revision)fail(409,'Reopen the latest active outage')
+ d.status=data.status
+ d.updates=[...d.updates,{at:now,status:d.status,message:data.message.trim()}]
+ d.revision++
+ if(d.status==='Resolved')d.endsAt=now
+}else if(kind==='status'&&maintenanceAction){
  if((old?.revision??0)!==revision)fail(409,'Maintenance changed. Reopen the event to edit the latest version.')
  d=changeWindow(old,data,maintenanceAction,now)
 }else{
+ if(kind==='status'&&old?.type==='outage')fail(400,'Use the outage tracker')
  if(kind==='status'&&old?.type==='maintenance')fail(400,'Use the maintenance editor')
  for(const [k,v] of Object.entries(data)){if(!fields[kind].includes(k))fail(400,'Unsupported field');d[k]=v}
 if(kind==='monitors'){

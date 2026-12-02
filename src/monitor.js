@@ -82,9 +82,9 @@ export async function publicMonitoring(db,incidents,now){
  const services=reports.map(m=>({
   id:m.publicId,name:m.name,ok:m.latest?.ok??null,observedAt:m.latest?.observedAt??null
  }))
- const scope=r=>targetsOf(r).length?monitors.filter(m=>targetsOf(r).includes(m.id)||targetsOf(r).includes(m.service)).map(m=>m.publicId):null
+ const scope=r=>targetsOf(r).length?monitors.filter(m=>targetsOf(r).includes(m.id)||(r.type!=="outage"&&targetsOf(r).includes(m.service))).map(m=>m.publicId):null
  const maintenance=incidents.filter(isWindow).map(r=>({id:r.id,name:r.name,description:r.description||'',impact:r.impact||'',phase:phase(r,now),startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)}))
- return {incidents:incidents.filter(r=>!isWindow(r)||r.status==='Scheduled').map(r=>({id:r.id,name:r.name,status:r.status,startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)})),services,maintenance}
+ return {incidents:incidents.filter(r=>(!isWindow(r)||r.status==='Scheduled')&&(r.type!=='outage'||scope(r)?.length)).map(r=>({id:r.id,name:r.name,status:r.status,...(r.type==='outage'?{impact:'outage',updates:r.updates}:{}),startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)})),services,maintenance}
 }
 export async function monitoringReport(db,days){
  const since=Math.floor(Date.now()/1000)-days*86400
