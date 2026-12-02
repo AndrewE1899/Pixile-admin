@@ -86,9 +86,45 @@ export async function publicMonitoring(db,incidents,now){
  const maintenance=incidents.filter(isWindow).map(r=>({id:r.id,name:r.name,description:r.description||'',impact:r.impact||'',phase:phase(r,now),startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)}))
  return {incidents:incidents.filter(r=>(!isWindow(r)||r.status==='Scheduled')&&(r.type!=='outage'||scope(r)?.length)).map(r=>({id:r.id,name:r.name,status:r.status,...(r.type==='outage'?{impact:'outage',updates:r.updates}:{}),startsAt:r.startsAt,endsAt:r.endsAt,serviceIds:scope(r)})),services,maintenance}
 }
+// A check covers at most one sampling interval. Explicit reports also provide
+// evidence during gaps. Group overlapping downtime before totaling seconds.
+export function availability(samples,outages,since,now){
+ const events=new Map()
+ function span(start,end,down,planned){
+  start=Math.max(start,since);end=Math.min(end,now)
+  if(end<=start)return
+  for(const [time,delta] of [[start,1],[end,-1]]){
+   const counts=events.get(time)||[0,0,0]
+   counts[0]+=delta
+   if(down)counts[1]+=delta
+   if(planned)counts[2]+=delta
+   events.set(time,counts)
+  }
+ }
+ for(let i=0;i<samples.length;i++){
+  const p=samples[i]
+  span(p.observedAt,Math.min(p.observedAt+interval,samples[i+1]?.observedAt??now),!p.ok,p.planned)
+ }
+ for(const r of outages)span(r.startsAt,r.endsAt??now,true,false)
+ let covered=0,down=0,planned=0,last=since,knownSeconds=0,upSeconds=0,adjustedSeconds=0,adjustedUpSeconds=0
+ for(const [time,delta] of [...events].sort((a,b)=>a[0]-b[0])){
+  const seconds=time-last
+  if(covered){
+   knownSeconds+=seconds
+   if(!down)upSeconds+=seconds
+   if(!planned){adjustedSeconds+=seconds;if(!down)adjustedUpSeconds+=seconds}
+  }
+  covered+=delta[0];down+=delta[1];planned+=delta[2];last=time
+ }
+ return {knownSeconds,upSeconds,adjustedSeconds,adjustedUpSeconds}
+}
 export async function monitoringReport(db,days){
  const since=Math.floor(Date.now()/1000)-days*86400
  const monitors=await probeReport(db,await configuredMonitors(db),since)
+ const now=since+days*86400
+ const samples=(await db.prepare("SELECT data FROM records WHERE kind='probe' AND json_extract(data,'$.observedAt')>=? ORDER BY json_extract(data,'$.observedAt')").bind(since-interval).all()).results.map(r=>JSON.parse(r.data))
+ const outages=(await db.prepare("SELECT data FROM records WHERE kind='status' AND json_extract(data,'$.type')='outage' AND coalesce(json_extract(data,'$.endsAt'),?)>?").bind(now,since).all()).results.map(r=>JSON.parse(r.data))
+ for(const m of monitors)Object.assign(m,availability(samples.filter(p=>p.service===m.id&&p.url===m.url),outages.filter(r=>r.service===m.id),since,now))
  const history=(await db.prepare("SELECT data FROM records WHERE kind='account-metric' AND json_extract(data,'$.observedAt')>=? ORDER BY CAST(id AS INTEGER)").bind(since).all()).results.map(r=>JSON.parse(r.data))
  return {monitors,history,intervalSeconds:interval}
 }

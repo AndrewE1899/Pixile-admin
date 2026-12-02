@@ -1,3 +1,4 @@
+import {availability} from "../src/monitor.js"
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {database} from '../src/sqlite.js'
@@ -31,4 +32,10 @@ test('Persists actual samples, deduplicates checks and computes observed availab
  t.mock.method(globalThis,'fetch',async()=>{throw Error('Timeout')})
  await sampleMonitors(env,now+300)
  assert.equal((await monitoringReport(db,7)).monitors.find(x=>x.id==='studio').latest.httpStatus,0)
+})
+test('Reported intervals include gaps, stop at resolution and count overlapping failures once',()=>{
+ const probes=[{observedAt:100,ok:true},{observedAt:200,ok:false,planned:true},{observedAt:900,ok:true}]
+ const reports=[{startsAt:150,endsAt:550},{startsAt:450,endsAt:600},{startsAt:950}]
+ assert.deepEqual(availability(probes,reports,120,1000),{knownSeconds:580,upSeconds:80,adjustedSeconds:280,adjustedUpSeconds:80})
+ assert.deepEqual(availability([],reports,951,960),{knownSeconds:9,upSeconds:0,adjustedSeconds:9,adjustedUpSeconds:0})
 })
