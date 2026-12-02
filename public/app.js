@@ -113,7 +113,7 @@ function financialPage(){
  const pay=(e,d='')=>'<button class="btn" data-fin-pay="'+esc(e.id)+'" data-due="'+esc(d)+'">Record payment</button>'
  $('main').innerHTML='<div class="title"><div><h1>Financial</h1><p>Expenses and forecasts in USD.</p></div><div class="tools"><label>Calendar year <input type="number" min="1900" max="2199" id="finYear" value="'+r.year+'"></label><button class="btn primary" id="finNew">Add expense</button></div></div><div class="metrics">'+cards.map(([title,n])=>'<div class="card"><div class="metricTop">'+esc(title)+'</div><div class="valueRow"><strong class="value">'+usd(n)+'</strong></div></div>').join('')+'</div><p>Forecasts include recorded payments and unpaid charges scheduled from today, including plans. Recurring costs show the normalized cost of current commitments.</p>'+
  panel('Development budget · '+r.year,'<div class="windowRow fin-pad"><span>'+(budget?.cents!=null?usd(budget.cents)+' budget · '+usd(budget.cents-r.actual)+' remaining after actual spending':'No budget set.')+'</span><button class="btn" id="finBudget">Edit budget</button></div>')+
- panel('Expenses',grid(['Name','Category','Pixile service','Amount','Schedule','First charge',''],expenses.map(e=>[esc(e.name),esc(e.category),esc(e.service||'Unassigned'),usd(e.cents),esc(e.frequency)+(e.planned?' · Planned':''),esc(e.startDate),'<button class="btn" data-fin-edit="'+esc(e.id)+'">Edit</button> '+pay(e)])))+
+ panel('Expenses',grid(['Name','Category','Pixile service','Amount','Schedule','First charge',''],expenses.map(e=>[esc(e.name),esc(e.category),esc(e.service||'Unassigned'),usd(e.cents)+(e.renewalCents!=null?' first, then '+usd(e.renewalCents):''),esc(e.frequency)+(e.planned?' · Planned':''),esc(e.startDate),'<button class="btn" data-fin-edit="'+esc(e.id)+'">Edit</button> '+pay(e)])))+
  '<div class="grid">'+split('Category',r.byCategory)+split('Pixile service',r.byService)+'</div>'+
  panel('Upcoming payments',grid(['Due','Expense','Amount','Type'],r.upcoming.map(p=>[p.date,esc(p.name),usd(p.cents),p.planned?'Planned':'Scheduled'])))+
  panel('Upcoming renewals',grid(['Renewal date','Expense'],r.renewals.map(p=>[p.date,esc(p.name)])))+
@@ -139,25 +139,36 @@ function expenseForm(e){
  const freq=['once','weekly','biweekly','monthly','quarterly','annual']
  financeForm(e?'Edit expense':'Add expense',
  field('name','Expense name',e?.name,'required maxlength="200"')+
- field('amount','Amount (USD)',e?(e.cents/100).toFixed(2):'','required type="number" min=".01" step=".01"')+
+ field('amount','First payment (USD)',e?(e.cents/100).toFixed(2):'','required type="number" min=".01" step=".01"')+
  field('category','Category',e?.category,'required maxlength="100"')+
  field('service','Associated Pixile service',e?.service,'list="finServices" maxlength="160"')+'<datalist id="finServices">'+services+'</datalist>'+
  field('startDate','First scheduled payment',e?.startDate||financeData.today,'type="date" required')+
  '<label>Billing frequency<select name="frequency">'+freq.map(v=>'<option '+(v===e?.frequency?'selected':'')+' value="'+v+'">'+(v==='once'?'One-time':v[0].toUpperCase()+v.slice(1))+'</option>').join('')+'</select></label>'+
+ field('renewalAmount','Renewal price (USD, optional)',e?.renewalCents!=null?(e.renewalCents/100).toFixed(2):'','type="number" min=".01" step=".01" placeholder="Same as first payment"')+
  field('renewalDate','Renewal reminder',e?.renewalDate,'type="date"')+field('cancelDate','Cancellation effective on',e?.cancelDate,'type="date"')+
  '<label>Notes<textarea name="notes" maxlength="2000">'+esc(e?.notes||'')+'</textarea></label>'+
  '<label><input class="finCheck" type="checkbox" name="planned" '+(e?.planned?'checked':'')+'> Planned expense</label>'+
  (!e?'<label><input type="checkbox" class="finCheck" name="paidFirst"> First payment has been paid on the scheduled date</label>':''),
- f=>({...Object.fromEntries(f),action:'save',id,revision:e?.revision||0,cents:cents(f.get('amount')),planned:f.has('planned'),paidFirst:f.has('paidFirst')}))
+ f=>({...Object.fromEntries(f),action:'save',id,revision:e?.revision||0,cents:cents(f.get('amount')),renewalCents:f.get('renewalAmount')?cents(f.get('renewalAmount')):null,planned:f.has('planned'),paidFirst:f.has('paidFirst')}))
+ const {frequency,renewalAmount}=$('#finForm').elements
+ function toggleRenewal(){
+  renewalAmount.disabled=frequency.value==='once'
+  renewalAmount.parentElement.style.display=renewalAmount.disabled?'none':''
+ }
+ frequency.onchange=toggleRenewal
+ toggleRenewal()
  if(e){const b=document.createElement('button');b.className='btn';b.textContent='Delete expense';$('#dialogBody').append(b);b.onclick=()=>financeForm('Delete expense?','<p>Delete '+esc(e.name)+' and its '+e.payments.length+' recorded payments?</p>',()=>({action:'delete',id:e.id,revision:e.revision}),'Delete expense')}
 }
 function paymentForm(e,due){
+ const amountFor=date=>e.payments.find(payment=>payment.due===date)?.cents??(date===e.startDate?e.cents:(e.renewalCents??e.cents))
  const p=e.payments.find(p=>p.due===due)
  financeForm(p?'Correct payment':'Record payment',
  field('due','Scheduled occurrence',due||e.startDate,'type="date" required '+(p?'readonly':''))+
  field('paid','Actual payment date',p?.paid||financeData.today,'type="date" required max="'+financeData.today+'"')+
- field('amount','Paid amount (USD)',((p?.cents??e.cents)/100).toFixed(2),'type="number" min=".01" step=".01" required'),
+ field('amount','Paid amount (USD)',(amountFor(due||e.startDate)/100).toFixed(2),'type="number" min=".01" step=".01" required'),
  f=>({action:'payment',id:e.id,revision:e.revision,due:f.get('due'),paid:f.get('paid'),cents:cents(f.get('amount'))}))
+ const fields=$('#finForm').elements
+ fields.due.onchange=()=>{fields.amount.value=(amountFor(fields.due.value)/100).toFixed(2)}
 }
 function budgetForm(){
  const b=financeData.budget

@@ -57,3 +57,18 @@ test('Financial requires an authorized admin, checks revisions and CSRF, and nev
  db.sql.prepare("UPDATE records SET data=? WHERE kind='accounts' AND id='owner'").run(JSON.stringify({name:'Owner',role:'Developer',status:'Active'}))
  assert.equal((await call()).status,403);assert.equal((await call({...base,id:'other',revision:0})).status,403)
 })
+test('Discounted first charges and full-price renewals use distinct amounts',()=>{
+ for(const [frequency,count] of [['monthly',12],['annual',1]]){
+  const e=expense({frequency,cents:500,renewalCents:1000,paidFirst:true})
+  const report=financeReport([e],2026,today)
+  assert.equal(report.actual,500)
+  assert.equal(report.currentProjection,500)
+  assert.equal(report.nextProjection,1000*count)
+  assert.equal(report.annualRecurring,1000*count)
+  assert.equal(report.upcoming[0].cents,1000)
+  const edited=updateExpense(e,{...base,frequency,renewalCents:null},today)
+  assert.equal(financeReport([edited],2026,today).nextProjection,1099*count)
+  assert.equal(edited.payments[0].cents,500)
+ }
+ assert.throws(()=>expense({renewalCents:-1}))
+})

@@ -45,6 +45,8 @@ export function updateExpense(old,input,today){
  if(action!=='save')invalid('Unknown expense action')
  const e={name:label(input.name,200,true),category:label(input.category,100,true),service:label(input.service,160),notes:label(input.notes,2000),cents:money(input.cents),startDate:date(input.startDate),frequency:input.frequency,planned:input.planned,renewalDate:input.renewalDate?date(input.renewalDate):'',cancelDate:input.cancelDate?date(input.cancelDate):'',payments:old?.payments??[],revision:(old?.revision??0)+1}
  if(!Object.hasOwn(annualFactors,e.frequency)||typeof e.planned!=='boolean'||(e.cancelDate&&e.cancelDate<e.startDate))invalid('Check the schedule and cancellation date')
+ const renewal=Object.hasOwn(input,'renewalCents')?input.renewalCents:old?.renewalCents
+ if(e.frequency!=='once'&&renewal!=null)e.renewalCents=money(renewal)
  if(!old&&input.paidFirst){
   if(e.startDate>today||e.planned)invalid('A future or planned charge cannot be recorded as paid')
   e.payments=[{due:e.startDate,paid:e.startDate,cents:e.cents,category:e.category,service:e.service}]
@@ -61,11 +63,12 @@ export function financeReport(expenses,year,today){
    const y=Number(p.paid.slice(0,4));add(actual,y,p.cents);add(projected,y,p.cents)
    if(y===year){add(byCategory,p.category,p.cents);add(byService,p.service||'Unassigned',p.cents)}
   }
-  if(!e.planned&&e.startDate<=today&&(!e.cancelDate||e.cancelDate>today))annualRecurring+=e.cents*annualFactors[e.frequency]
+  if(!e.planned&&e.startDate<=today&&(!e.cancelDate||e.cancelDate>today))annualRecurring+=(e.renewalCents??e.cents)*annualFactors[e.frequency]
   for(const due of dueDates(e,current+'-01-01',(current+1)+'-12-31')){
    if(paid.has(due)||due<today)continue
-   add(projected,Number(due.slice(0,4)),e.cents)
-   upcoming.push({id:e.id,name:e.name,date:due,cents:e.cents,planned:e.planned})
+   const cents=due===e.startDate?e.cents:(e.renewalCents??e.cents)
+   add(projected,Number(due.slice(0,4)),cents)
+   upcoming.push({id:e.id,name:e.name,date:due,cents,planned:e.planned})
   }
   if(e.renewalDate>=today&&(!e.cancelDate||e.renewalDate<e.cancelDate))renewals.push({id:e.id,name:e.name,date:e.renewalDate})
  }
