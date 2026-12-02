@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const paths={overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',analytics:'M3 20h18 M6 16v-5 M12 16V5 M18 16V8',accounts:'M16 20v-2a5 5 0 0 0-10 0v2 M15 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M17 4q5 3 0 7 M18 14q4 0 4 6',roles:'m12 3 8 3v5q0 6-8 10-8-4-8-10V6z M9 12l2 2 4-5',services:'m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5',applications:'m8 7-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16',security:'m12 3 8 3v5q0 6-8 10-8-4-8-10V6z M12 8v5 M12 16v.2',audit:'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5',flags:'M5 21V3q4-2 8 0t7 0v10q-4 2-8 0t-7 0',communications:'m3 10 17-6v15L3 14z M6 15l2 6h3l-2-5',support:'M4 13v-2a8 8 0 0 1 16 0v6q0 4-7 4 M4 12h4v6H4z M16 12h4v6h-4z',status:'M2 12h5l3-8 4 16 3-8h5',search:'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0 M15 15l6 6',bell:'M5 17h14l-2-4V9a5 5 0 0 0-10 0v4z M10 20h4',theme:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12',calendar:'M3 6h18v15H3z M3 10h18 M8 3v5 M16 3v5',download:'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',cloud:'M7 18a5 5 0 0 1-1-10 6 6 0 0 1 11-1 6 6 0 0 1 0 11z',pulse:'M2 12h5l3-7 4 14 3-7h5',key:'M13 8a5 5 0 1 1 0 1L4 18v3h4v-3h3v-3',box:'m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10'}
 const icon=k=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+(paths[k]||paths.box)+'"/></svg>'
-const labels={overview:'Overview',analytics:'Analytics',accounts:'Accounts',roles:'Roles & permissions',services:'Services',applications:'Developer console',flags:'Feature flags',security:'Security center',audit:'Audit logs',communications:'Communications',support:'Support',status:'System status'},names=Object.keys(labels),colors=['#db755e','#6886d3','#41977a','#ac82bc'],tints=['#fff0eb','#eef2ff','#e9f6ed','#f4edf9']
+const labels={overview:'Overview',financial:'Financial',analytics:'Analytics',accounts:'Accounts',roles:'Roles & permissions',services:'Services',applications:'Developer console',flags:'Feature flags',security:'Security center',audit:'Audit logs',communications:'Communications',support:'Support',status:'System status'},names=Object.keys(labels),colors=['#db755e','#6886d3','#41977a','#ac82bc'],tints=['#fff0eb','#eef2ff','#e9f6ed','#f4edf9']
 let page='overview',session=null,rows={},period=7,filter='',epoch=0
 const records=k=>rows[k]||[]
 const dialog=$('dialog')
@@ -11,13 +11,13 @@ function access(){
  $('#logout').onclick=async()=>{await api('/api/logout',{});location.replace('/')}
 }
 async function api(url,data){const r=await fetch(url,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session?.csrf||''},body:JSON.stringify(data)});if(r.status===401||(r.status===403&&(url==='/api/session'||!(await fetch('/api/session')).ok))){document.body.replaceChildren();location.reload();throw Error('Session ended')}const v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v}
-function nav(){let s='';for(const [section,items] of Object.entries({Workspace:['overview','analytics'],Management:['accounts','roles','services','applications','flags'],Operations:['security','audit','communications','support','status']})){s+='<label>'+section+'</label>'+items.map(k=>'<button data-go="'+k+'" class="'+(k===page?'active':'')+'">'+icon(k)+labels[k]+'</button>').join('')}$('nav').innerHTML=s;$('#crumb').textContent=labels[page];$('#workspaceLabel').textContent='Live workspace'}
+function nav(){let s='';for(const [section,items] of Object.entries({Workspace:['overview','analytics',...(['Owner','Super Admin'].includes(session.role)?['financial']:[])],Management:['accounts','roles','services','applications','flags'],Operations:['security','audit','communications','support','status']})){s+='<label>'+section+'</label>'+items.map(k=>'<button data-go="'+k+'" class="'+(k===page?'active':'')+'">'+icon(k)+labels[k]+'</button>').join('')}$('nav').innerHTML=s;$('#crumb').textContent=labels[page];$('#workspaceLabel').textContent='Live workspace'}
 let report={monitors:[],history:[]}
 async function loadReport(){
  if(session?.rights.includes('services'))report=await api('/api/monitoring?days='+period)
 }
 async function changePeriod(value){period=value;try{await loadReport();render()}catch(e){modal('Metrics unavailable','<p>'+esc(e.message)+'</p>')}}
-async function go(k){page=names.includes(k)?k:'overview';const seq=++epoch;filter='';history.replaceState(null,'',location.pathname+location.search+'#'+page);document.body.classList.remove('open');nav();if(session){if(['overview','services','analytics','status'].includes(page)){try{await loadReport()}catch{report={monitors:[],history:[]}}}const wants=['overview','analytics'].includes(page)?['accounts','services','security','audit','analytics']:page==='status'?['status','services']:[page];for(const w of wants.filter(x=>session.rights.includes(x))){try{rows[w]=await api('/api/records/'+w)}catch(e){if(seq===epoch)modal('Request failed','<p>'+esc(e.message)+'</p>')}}}if(seq===epoch)render()}
+async function go(k){page=names.includes(k)?k:'overview';const seq=++epoch;filter='';history.replaceState(null,'',location.pathname+location.search+'#'+page);document.body.classList.remove('open');nav();if(page==='financial'){try{if(session.rights.includes('services'))rows.services=await api('/api/records/services')}catch{}if(seq===epoch)await loadFinancial();return}if(session){if(['overview','services','analytics','status'].includes(page)){try{await loadReport()}catch{report={monitors:[],history:[]}}}const wants=['overview','analytics'].includes(page)?['accounts','services','security','audit','analytics']:page==='status'?['status','services']:[page];for(const w of wants.filter(x=>session.rights.includes(x))){try{rows[w]=await api('/api/records/'+w)}catch(e){if(seq===epoch)modal('Request failed','<p>'+esc(e.message)+'</p>')}}}if(seq===epoch)render()}
 const tint=(k,i)=>'<span class="tint" style="--tint:'+tints[i]+';--accent:'+colors[i]+'">'+icon(k)+'</span>'
 function metrics(){const last=report.history.at(-1),current=last&&Date.now()/1000-last.observedAt<900;const checks=report.monitors.reduce((a,m)=>a+m.checks,0),ok=report.monitors.reduce((a,m)=>a+(m.successes||0),0);const values=[current?last.totalAccounts:'—',current?last.activeUsers:'—',checks?(100*ok/checks).toFixed(2)+'%':'—',session&&session.rights.includes('security')?records('security').filter(s=>s.status!=='Resolved').length:'—'];return '<div class="metrics">'+['Total accounts','Active users','Service uptime','Security alerts'].map((name,i)=>'<div class="card"><div class="metricTop">'+tint(['accounts','pulse','services','security'][i],i)+name+'</div><div class="valueRow"><strong class="value">'+values[i]+'</strong>'+'</div><div class="meta">'+[current?'Pixile Accounts':'Awaiting fresh count',current?'With a valid session':'Awaiting fresh count',checks+' checks · '+period+' days','Open incidents'][i]+'</div></div>').join('')+'</div>'}
 function chart(){return '<section class="panel"><div class="panelhead"><div><h2>Ecosystem activity</h2><p>Account activity across Pixile services</p></div><select id="period" aria-label="Activity period"><option value="7">7 days</option><option value="30" '+(period===30?'selected':'')+'>30 days</option></select></div><div class="chart"><div class="legend"><span><i class="dot" style="background:#df7a61"></i>Total users</span><span><i class="dot" style="background:#738edb"></i>Active users</span></div>'+accountPlot()+'</div></section>'}
@@ -92,6 +92,77 @@ function edit(id){const r=records(page).find(v=>v.id===id),d={...(r||templates[p
 function search(){modal('Search workspace','<input id="query" placeholder="Search pages and records…" autofocus><div id="results"></div>');const update=()=>{const term=$('#query').value.toLowerCase();$('#results').innerHTML=names.filter(k=>labels[k].toLowerCase().includes(term)).map(k=>'<button class="result" data-go="'+k+'">'+labels[k]+'</button>').join('')+(term?names.flatMap(k=>records(k).filter(r=>(r.name||'').toLowerCase().includes(term)).map(r=>'<button class="result" data-go="'+k+'">'+esc(r.name)+' · '+labels[k]+'</button>')).slice(0,20).join(''):'');if(!$('#results').innerHTML)$('#results').textContent='No matches'};$('#query').oninput=update;update()}
 document.onclick=e=>{let t=e.target.closest('button');if(t?.hasAttribute('data-window'))windowForm(t.dataset.window);if(t?.hasAttribute('data-add-monitor'))monitorForm();if(t?.dataset.monitor)monitorForm(report.monitors.find(m=>m.id===t.dataset.monitor));if(t?.dataset.go){dialog.close();go(t.dataset.go)}if(t?.dataset.edit)edit(t.dataset.edit);if(t?.dataset.period){dialog.close();changePeriod(+t.dataset.period)}if(document.body.classList.contains('open')&&!e.target.closest('aside,#menu'))document.body.classList.remove('open')}
 $('#menu').onclick=()=>document.body.classList.toggle('open');$('#search').innerHTML=icon('search')+'<span>Search workspace…</span><kbd>⌘ K</kbd>';$('#search').onclick=search;$('#bell').innerHTML=icon('bell');$('#bell').onclick=()=>modal('Notifications',records('security').map(r=>'<button class="result" data-go="security">'+esc(r.name)+'</button>').join('')||'<p>No available notifications.</p>');$('#workspace').onclick=$('#profile').onclick=access;document.onkeydown=e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();search()}};function theme(){let dark=localStorage.pixileTheme==='dark';document.body.classList.toggle('dark',dark);$('#theme').innerHTML=icon('theme')+(dark?'Light mode':'Dark mode')}$('#theme').onclick=()=>{localStorage.pixileTheme=document.body.classList.contains('dark')?'light':'dark';theme()};theme();
+let financeYear=new Date().getUTCFullYear(),financeData=null
+const usd=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100)
+const cents=v=>{if(!/^\d+(\.\d{1,2})?$/.test(v))throw Error('Enter a USD amount with up to two decimal places');return Math.round(Number(v)*100)}
+async function loadFinancial(){
+ const year=financeYear
+ $('main').innerHTML='<p class="empty">Loading financial records…</p>'
+ try{
+  const data=await api('/api/financial?year='+year)
+  if(page!=='financial'||year!==financeYear)return
+  financeData=data;financialPage()
+ }catch(e){if(page==='financial')$('main').innerHTML='<p class="empty">'+esc(e.message)+'</p>'}
+}
+function financialPage(){
+ const {expenses,report:r,budget}=financeData
+ const cards=[[r.year+' actual spending',r.actual],[r.current+' projected total',r.currentProjection],[(r.current+1)+' projected total',r.nextProjection],['Monthly recurring',r.monthlyRecurring],['Annual recurring',r.annualRecurring]]
+ function panel(name,body){return '<section class="panel activity"><div class="panelhead"><h2>'+esc(name)+'</h2></div>'+body+'</section>'}
+ function grid(head,rows){return rows.length?'<div class="tablewrap"><table><thead><tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p class="empty">No entries.</p>'}
+ function split(title,items){return panel(title+' · '+r.year,grid([title,'Actual spending'],items.sort((a,b)=>b[1]-a[1]).map(([k,v])=>[esc(k),usd(v)])))}
+ const pay=(e,d='')=>'<button class="btn" data-fin-pay="'+esc(e.id)+'" data-due="'+esc(d)+'">Record payment</button>'
+ $('main').innerHTML='<div class="title"><div><h1>Financial</h1><p>Expenses and forecasts in USD.</p></div><div class="tools"><label>Calendar year <input type="number" min="1900" max="2199" id="finYear" value="'+r.year+'"></label><button class="btn primary" id="finNew">Add expense</button></div></div><div class="metrics">'+cards.map(([title,n])=>'<div class="card"><div class="metricTop">'+esc(title)+'</div><div class="valueRow"><strong class="value">'+usd(n)+'</strong></div></div>').join('')+'</div><p>Forecasts include recorded payments and unpaid charges scheduled from today, including plans. Recurring costs show the normalized cost of current commitments.</p>'+
+ panel('Development budget · '+r.year,'<div class="windowRow fin-pad"><span>'+(budget?.cents!=null?usd(budget.cents)+' budget · '+usd(budget.cents-r.actual)+' remaining after actual spending':'No budget set.')+'</span><button class="btn" id="finBudget">Edit budget</button></div>')+
+ panel('Expenses',grid(['Name','Category','Pixile service','Amount','Schedule','First charge',''],expenses.map(e=>[esc(e.name),esc(e.category),esc(e.service||'Unassigned'),usd(e.cents),esc(e.frequency)+(e.planned?' · Planned':''),esc(e.startDate),'<button class="btn" data-fin-edit="'+esc(e.id)+'">Edit</button> '+pay(e)])))+
+ '<div class="grid">'+split('Category',r.byCategory)+split('Pixile service',r.byService)+'</div>'+
+ panel('Upcoming payments',grid(['Due','Expense','Amount','Type'],r.upcoming.map(p=>[p.date,esc(p.name),usd(p.cents),p.planned?'Planned':'Scheduled'])))+
+ panel('Upcoming renewals',grid(['Renewal date','Expense'],r.renewals.map(p=>[p.date,esc(p.name)])))+
+ panel('Recorded payments · '+r.year,grid(['Paid on','Expense','Scheduled occurrence','Actual amount',''],expenses.flatMap(e=>e.payments.filter(p=>Number(p.paid.slice(0,4))===r.year).map(p=>[p.paid,esc(e.name),p.due,usd(p.cents),'<button class="btn" data-fin-pay="'+esc(e.id)+'" data-due="'+p.due+'">Correct payment</button>'])).sort((a,b)=>b[0].localeCompare(a[0]))))
+ $('#finYear').onchange=e=>{if(e.target.checkValidity()&&e.target.value){financeYear=+e.target.value;loadFinancial()}}
+ $('#finNew').onclick=()=>expenseForm()
+ $('#finBudget').onclick=()=>budgetForm()
+ $('main').querySelectorAll('[data-fin-edit]').forEach(b=>b.onclick=()=>expenseForm(expenses.find(e=>e.id===b.dataset.finEdit)))
+ $('main').querySelectorAll('[data-fin-pay]').forEach(b=>b.onclick=()=>paymentForm(expenses.find(e=>e.id===b.dataset.finPay),b.dataset.due))
+}
+function financeForm(title,fields,submit,button='Save'){
+ modal(title,'<form class="form" id="finForm">'+fields+'<button class="btn primary">'+button+'</button><p role="status" id="finError"></p></form>')
+ $('#finForm').onsubmit=async event=>{
+  event.preventDefault();const button=event.submitter;button.disabled=true
+  try{await api('/api/financial?year='+financeYear,submit(new FormData(event.target)));dialog.close();await loadFinancial()}
+  catch(e){$('#finError').textContent=e.message}finally{button.disabled=false}
+ }
+}
+function field(name,title,value='',attrs=''){return '<label>'+title+'<input name="'+name+'" value="'+esc(value)+'" '+attrs+'></label>'}
+function expenseForm(e){
+ const id=e?.id||crypto.randomUUID()
+ const services=records('services').map(r=>'<option value="'+esc(r.name)+'"></option>').join('')
+ const freq=['once','weekly','biweekly','monthly','quarterly','annual']
+ financeForm(e?'Edit expense':'Add expense',
+ field('name','Expense name',e?.name,'required maxlength="200"')+
+ field('amount','Amount (USD)',e?(e.cents/100).toFixed(2):'','required type="number" min=".01" step=".01"')+
+ field('category','Category',e?.category,'required maxlength="100"')+
+ field('service','Associated Pixile service',e?.service,'list="finServices" maxlength="160"')+'<datalist id="finServices">'+services+'</datalist>'+
+ field('startDate','First scheduled payment',e?.startDate||financeData.today,'type="date" required')+
+ '<label>Billing frequency<select name="frequency">'+freq.map(v=>'<option '+(v===e?.frequency?'selected':'')+' value="'+v+'">'+(v==='once'?'One-time':v[0].toUpperCase()+v.slice(1))+'</option>').join('')+'</select></label>'+
+ field('renewalDate','Renewal reminder',e?.renewalDate,'type="date"')+field('cancelDate','Cancellation effective on',e?.cancelDate,'type="date"')+
+ '<label>Notes<textarea name="notes" maxlength="2000">'+esc(e?.notes||'')+'</textarea></label>'+
+ '<label><input class="finCheck" type="checkbox" name="planned" '+(e?.planned?'checked':'')+'> Planned expense</label>'+
+ (!e?'<label><input type="checkbox" class="finCheck" name="paidFirst"> First payment has been paid on the scheduled date</label>':''),
+ f=>({...Object.fromEntries(f),action:'save',id,revision:e?.revision||0,cents:cents(f.get('amount')),planned:f.has('planned'),paidFirst:f.has('paidFirst')}))
+ if(e){const b=document.createElement('button');b.className='btn';b.textContent='Delete expense';$('#dialogBody').append(b);b.onclick=()=>financeForm('Delete expense?','<p>Delete '+esc(e.name)+' and its '+e.payments.length+' recorded payments?</p>',()=>({action:'delete',id:e.id,revision:e.revision}),'Delete expense')}
+}
+function paymentForm(e,due){
+ const p=e.payments.find(p=>p.due===due)
+ financeForm(p?'Correct payment':'Record payment',
+ field('due','Scheduled occurrence',due||e.startDate,'type="date" required '+(p?'readonly':''))+
+ field('paid','Actual payment date',p?.paid||financeData.today,'type="date" required max="'+financeData.today+'"')+
+ field('amount','Paid amount (USD)',((p?.cents??e.cents)/100).toFixed(2),'type="number" min=".01" step=".01" required'),
+ f=>({action:'payment',id:e.id,revision:e.revision,due:f.get('due'),paid:f.get('paid'),cents:cents(f.get('amount'))}))
+}
+function budgetForm(){
+ const b=financeData.budget
+ financeForm('Development budget · '+financeYear,field('amount','Annual budget (USD)',b?.cents!=null?(b.cents/100).toFixed(2):'','type="number" min="0" step=".01"')+'<p>Leave blank to clear this budget.</p>',f=>({action:'budget',revision:b?.revision||0,cents:f.get('amount')?cents(f.get('amount')):null}))
+}
 window.addEventListener('pagehide',()=>{document.body.hidden=true})
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 session=await api('/api/session')

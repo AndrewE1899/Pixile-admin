@@ -1,3 +1,4 @@
+import {updateExpense,financeReport,budgetValue} from './finance.js'
 import {changeWindow,applies,isWindow} from './maintenance.js'
 import {validMonitorURL,runDueChecks,monitoringReport,publicMonitoring,accountsMonitor} from './monitor.js'
 import {pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
@@ -86,6 +87,25 @@ const rights=(Object.hasOwn(roles,admin.role)?roles[admin.role]:null)||((await g
 if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,csrf:session.csrf,rights})
 if(method==='POST'&&(req.headers.get('origin')!==e.ORIGIN||req.headers.get('x-csrf-token')!==session.csrf))fail(403,'Request verification failed')
 if(p==='/api/logout'&&method==='POST'){await q('DELETE FROM sessions WHERE token=?',session.token).run();return json({ok:true},200,{'Set-Cookie':'__Host-pixile=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'})}
+if(p==='/api/financial'){
+ if(!['Owner','Super Admin'].includes(admin.role))fail(403,'Financial administrator access required')
+ const today=new Date(now*1000).toISOString().slice(0,10),year=Number(u.searchParams.get('year')||today.slice(0,4))
+ if(!Number.isInteger(year)||year<1900||year>2199)fail(400,'Invalid reporting year')
+ if(method==='GET'){
+  const expenses=(await q("SELECT id,data FROM records WHERE kind='expense' ORDER BY id").all()).results.map(r=>({...JSON.parse(r.data),id:r.id}))
+  const budget=await get('development-budget',String(year))
+  return json({expenses,report:financeReport(expenses,year,today),budget,today})
+ }
+ const input=await read(),isBudget=input.action==='budget',kind=isBudget?'development-budget':'expense',id=isBudget?String(year):input.id
+ if(typeof id!=='string'||!/^[-\w]{1,80}$/.test(id))fail(400,'Invalid expense identifier')
+ const old=await get(kind,id)
+ if(input.revision!==(old?.revision??0))fail(409,'This record changed. Refresh Financial and try again.')
+ const next=isBudget?{cents:budgetValue(input.cents),revision:(old?.revision??0)+1}:updateExpense(old,input,today)
+ const guard=q("INSERT INTO records(kind,id,data) SELECT NULL,NULL,NULL WHERE (SELECT data FROM records WHERE kind=? AND id=?) IS NOT ? OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ? OR NOT EXISTS(SELECT 1 FROM sessions WHERE token=? AND expires>unixepoch())",kind,id,old?JSON.stringify(old):null,session.subject,JSON.stringify(admin),session.token)
+ const write=next?q('INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data',kind,id,JSON.stringify(next)):q('DELETE FROM records WHERE kind=? AND id=?',kind,id)
+ await record(session.subject,'Financial '+input.action,kind,id,old?{revision:old.revision}:null,next?{revision:next.revision}:null,[guard,write])
+ return json({ok:true})
+}
 if(p==='/api/monitoring'&&method==='GET'){
  if(!rights.includes('services'))fail(403,'Service permission required')
  return json(await monitoringReport(db,u.searchParams.get('days')==='30'?30:7))
