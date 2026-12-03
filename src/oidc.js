@@ -71,15 +71,16 @@ async function discover() {
   return doc
 }
 
-export async function beginLogin(req,e,q) {
+export async function beginLogin(req,e,q,approval=null) {
   const doc = await discover()
   const state = random(), nonce = random(), verifier = random(), binding = random()
   const current = new URL(req.url)
-  const flow = {nonce,verifier,binding:await hash(binding),expires:now()+300,returnTo:returnPage(current.searchParams.get('returnTo'),e.ORIGIN)}
+  const flow = {approval,nonce,verifier,binding:await hash(binding),expires:now()+300,returnTo:returnPage(current.searchParams.get('returnTo'),e.ORIGIN)}
   await q("DELETE FROM records WHERE kind='oidc-flow' AND json_extract(data,'$.expires')<=?",now()).run()
   await q("INSERT INTO records VALUES('oidc-flow',?,?)",await hash(state),JSON.stringify(flow)).run()
   const auth = new URL(doc.authorization_endpoint)
   const params = {response_type:'code',scope:'openid profile',client_id:e.PIXILE_CLIENT_ID,redirect_uri:e.ORIGIN+callbackPath,state,nonce,code_challenge_method:'S256',code_challenge:await hash(verifier)}
+  if(approval)params.prompt='login'
   for (const [key,value] of Object.entries(params)) auth.searchParams.set(key,value)
   return redirect(auth.href,cookieName+'='+binding+cookieAttributes+'; Max-Age=300')
 }
@@ -104,7 +105,8 @@ export async function finishLogin(req,e,q) {
   if (claims.nonce!==flow.nonce || typeof claims.sub!=='string' || !claims.sub || claims.sub.length>128 || claims.iat>now()) reject(401,'Invalid identity claims')
   if ((Array.isArray(claims.aud)&&claims.aud.length>1 || claims.azp!==undefined) && claims.azp!==e.PIXILE_CLIENT_ID) reject(401,'Invalid authorized party')
   const identityKey = await pixileIdentityKey(claims.sub)
-  return {identityKey,sub:claims.sub,authTime:claims.iat,returnTo:flow.returnTo}
+  if(flow.approval&&(!Number.isSafeInteger(claims.auth_time)||claims.auth_time<flow.expires-300||claims.auth_time>now()))reject(403,'Fresh owner password confirmation required')
+  return {approval:flow.approval,identityKey,sub:claims.sub,authTime:claims.iat,returnTo:flow.returnTo}
 }
 
 export function completeRedirect(path,sessionCookie) {

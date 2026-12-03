@@ -15,6 +15,7 @@ test('Local OIDC round trips use browser binding, PKCE, signature validation and
  let request,alter={},invalidCode=false
  t.mock.method(globalThis,'fetch',async(url,options)=>{
   if(url.endsWith('openid-configuration'))return Response.json({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks'})
+  if(url.endsWith('/control-account'))return Response.json({iss:issuer,sub:'member',username:'Member'})
   if(url.endsWith('/jwks'))return Response.json({keys:[jwk]})
   assert.equal(url,issuer+'/token')
   assert.equal(options.headers.get('authorization'),'Basic '+btoa(client+':fixture'))
@@ -50,6 +51,31 @@ test('Local OIDC round trips use browser binding, PKCE, signature validation and
  env.PIXILE_OWNER_SUB='existing'
  assert.equal((await flow({amr:['pwd'],auth_time:1})).status,303)
  assert.equal(JSON.parse(env.DB.sql.prepare("SELECT data FROM records WHERE kind='accounts'").get().data).role,'Owner')
+ const owner=await flow(),cookie=owner.headers.getSetCookie()[0].split(';')[0]
+ const call=(path,body,csrf)=>api(new Request(origin+path,{method:body?'POST':'GET',headers:{cookie,origin,'content-type':'application/json','x-csrf-token':csrf||''},body:body&&JSON.stringify(body)}),env)
+ const {csrf}=await (await call('/api/session')).json()
+ const save=()=>call('/api/grants/assign',{sub:'member',role:'Developer'},csrf)
+ assert.equal((await save()).status,403)
+ async function confirm(claims){
+  const start=await call('/api/grants/lookup',{username:'Member'},csrf)
+  assert.equal(start.status,200)
+  request=new URL((await start.json()).url).searchParams
+  assert.equal(request.get('prompt'),'login')
+  alter=claims
+  return api(new Request(origin+'/api/auth/callback?code=test-code&state='+request.get('state'),{headers:{cookie:start.headers.get('set-cookie').split(';')[0]}}),env)
+ }
+ assert.equal((await confirm({})).status,403)
+ assert.equal((await confirm({sub:'member',auth_time:Math.floor(Date.now()/1000)})).status,403)
+ assert.equal((await confirm({auth_time:Math.floor(Date.now()/1000)})).status,200)
+ assert.equal((await save()).status,200)
+ assert.equal((await save()).status,403)
+ const member=await flow({sub:'member',iat:Math.floor(Date.now()/1000)})
+ assert.equal(member.status,303)
+ const delegated=await api(new Request(origin+'/api/session',{headers:{cookie:member.headers.getSetCookie()[0].split(';')[0]}}),env)
+ assert.equal((await delegated.json()).role,'Developer')
+ assert.equal((await call('/api/grants/rename',{id:'existing',name:'Andrew'},csrf)).status,200)
+ const log=await (await call('/api/records/audit')).json()
+ assert.equal(log[0].actor,'existing');assert.equal(log[0].actorName,'Andrew')
  invalidCode=true
  assert.equal((await flow()).status,401)
  for(const path of ['//external.example','/a/..//external.example','https://external.example','/api/auth/login'])assert.equal(returnPage(path,origin),'/')

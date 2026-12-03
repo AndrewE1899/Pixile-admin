@@ -1,7 +1,7 @@
 import {updateExpense,financeReport,budgetValue} from './finance.js'
 import {changeWindow,applies,isWindow} from './maintenance.js'
 import {validMonitorURL,runDueChecks,monitoringReport,publicMonitoring,accountsMonitor} from './monitor.js'
-import {pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
+import {issuer,pixileIdentityKey, configured, loginPath, callbackPath, beginLogin, finishLogin, completeRedirect} from './oidc.js'
 export const groups=['accounts','roles','services','applications','security','audit','flags','analytics','communications','support','status']
 export const roles={Owner:groups,'Super Admin':groups.filter(g=>g!=='roles'),'Service Admin':['services','status'],Developer:['applications','flags'],'Security Admin':['security','audit'],Moderator:['support'],'Support Agent':['support'],User:[]}
 export const schema=[
@@ -58,7 +58,13 @@ if([loginPath,callbackPath].includes(p)){
  if(p===loginPath)return await beginLogin(req,e,q)
  const proof=await finishLogin(req,e,q)
  // Legacy account IDs are immutable subjects from this same Pixile Accounts authority.
- if(!e.PIXILE_OWNER_SUB||proof.sub!==e.PIXILE_OWNER_SUB)fail(403,'This Pixile Account is not authorized for Control')
+ if(proof.approval){
+  const {token,actor,target}=proof.approval
+  if(proof.sub!==e.PIXILE_OWNER_SUB||actor!==(await get('oidc-link',proof.identityKey))?.subject)fail(403,'Confirm with the original owner account')
+  await q("INSERT OR REPLACE INTO records SELECT 'grant-confirmation',?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE token=? AND subject=? AND expires>?)",token,JSON.stringify({target,expires:now+300}),token,actor,now).run()
+  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Identity confirmed · Pixile Control</title><link rel="stylesheet" href="/style.css"><body class="gate"><main class="gate-card"><h1>Identity confirmed</h1><a class="gate-button" href="/#roles">Choose permission level</a></main>',{headers:{'Content-Type':'text/html; charset=utf-8'}})
+ }
+ if(!e.PIXILE_OWNER_SUB||(proof.sub!==e.PIXILE_OWNER_SUB&&!(await get('control-grant',proof.identityKey))))fail(403,'This Pixile Account is not authorized for Control')
  const link=await get('oidc-link',proof.identityKey)
  const subject=link?.subject??proof.sub
  const commands=link?[]:[q("INSERT INTO records VALUES('oidc-link',?,?)",proof.identityKey,JSON.stringify({subject}))]
@@ -82,10 +88,52 @@ const token=req.headers.get('cookie')?.match(/(?:^|; )__Host-pixile=([^;]+)/)?.[
 const session=token&&await q('SELECT * FROM sessions WHERE token=? AND expires>?',await digest(token),now).first(),admin=session&&await get('accounts',session.subject)
 if(!session||session.verified<=(admin?.revokedAt||0))fail(401,'Sign in with Pixile Accounts')
 const allowedLink=e.PIXILE_OWNER_SUB&&await get('oidc-link',await pixileIdentityKey(e.PIXILE_OWNER_SUB))
-if(!admin||admin.status!=='Active'||!allowedLink||session.subject!==allowedLink.subject||admin.role==='User')fail(403,'This Pixile Account is not authorized for Control')
+const founder=!!allowedLink&&session.subject===allowedLink.subject
+const delegated=!founder&&await get('control-grant',await pixileIdentityKey(session.subject))
+if(!admin||admin.status!=='Active'||!allowedLink||(!founder&&!delegated)||admin.role==='User')fail(403,'This Pixile Account is not authorized for Control')
 const rights=(Object.hasOwn(roles,admin.role)?roles[admin.role]:null)||((await get('roles',admin.role))?.permissions||[])
-if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,csrf:session.csrf,rights})
+if(p==='/api/session'&&method==='GET')return json({name:admin.name,role:admin.role,manageGrants:founder&&admin.role==='Owner',csrf:session.csrf,rights})
 if(method==='POST'&&(req.headers.get('origin')!==e.ORIGIN||req.headers.get('x-csrf-token')!==session.csrf))fail(403,'Request verification failed')
+if(p.startsWith('/api/grants/')){
+ if(!founder||admin.role!=='Owner')fail(403,'Original owner authorization required')
+ const action=p.slice('/api/grants/'.length)
+ const confirmation=await get('grant-confirmation',session.token)
+ if(action==='pending'&&method==='GET')return json(confirmation?.expires>now?confirmation.target:null)
+ if(method!=='POST')fail(405,'POST required')
+ const b=await read()
+ if(action==='lookup'){
+  if(typeof b.username!=='string'||!/^[a-z][a-z0-9_]{2,23}$/i.test(b.username))fail(400,'Enter a Pixile username')
+  const upstream=await fetch(issuer+'/control-account',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{Authorization:'Basic '+btoa(e.PIXILE_CLIENT_ID+':'+e.PIXILE_CLIENT_SECRET),'Content-Type':'application/json'},body:JSON.stringify({username:b.username})})
+  if(!upstream.ok)fail(upstream.status===404?404:502,upstream.status===404?'Pixile account not found':'Accounts lookup unavailable')
+  const target=await upstream.json()
+  if(target.iss!==issuer||typeof target.sub!=='string'||!target.sub||target.sub.length>128||target.username?.toLowerCase()!==b.username.toLowerCase())fail(502,'Invalid Accounts lookup')
+  if(target.sub===session.subject||target.sub===e.PIXILE_OWNER_SUB)fail(403,'You cannot change your own permissions')
+  const existingLink=await get('oidc-link',await pixileIdentityKey(target.sub))
+  if(existingLink&&existingLink.subject!==target.sub)fail(409,'Existing account link requires review')
+  const result=await beginLogin(req,e,q,{actor:session.subject,token:session.token,target:{sub:target.sub,username:target.username}})
+  return json({username:target.username,url:result.headers.get('location')},200,{'Set-Cookie':result.headers.get('set-cookie')})
+ }
+ const guard=q("INSERT INTO records SELECT NULL,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE token=? AND expires>unixepoch()) OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ?",session.token,session.subject,JSON.stringify(admin))
+ if(action==='rename'){
+  if(typeof b.id!=='string'||typeof b.name!=='string'||!b.name.trim()||b.name.length>80)fail(400,'Enter a screen name up to 80 characters')
+  const acct=await get('accounts',b.id)
+  if(!acct)fail(404,'Account not found')
+  await record(session.subject,'Updated admin screen name','admin-alias',b.id,(await get('admin-alias',b.id))??null,{name:b.name.trim()},[guard,q("INSERT OR REPLACE INTO records VALUES('admin-alias',?,?)",b.id,JSON.stringify({name:b.name.trim()}))])
+  return json({ok:true})
+ }
+ if(action!=='assign')fail(404,'Unknown action')
+ if(!confirmation||confirmation.expires<=now||confirmation.target.sub!==b.sub)fail(403,'Verify the target and confirm your password again')
+ const {sub,username}=confirmation.target,key=await pixileIdentityKey(sub),old=(await get('accounts',sub))??null
+ if(sub===session.subject||old?.role==='Owner'||typeof b.role!=='string'||b.role==='Owner'||(!Object.hasOwn(roles,b.role)&&!await get('roles',b.role)))fail(400,'Choose a valid delegated role')
+ const next={name:username,status:'Active',...old,role:b.role,...(old?{revokedAt:now}:{})}
+ await record(session.subject,'Assigned Pixile Control role','accounts',sub,old,next,[guard,
+  q("INSERT INTO records SELECT NULL,NULL,NULL WHERE (SELECT data FROM records WHERE kind='grant-confirmation' AND id=?) IS NOT ? OR (SELECT data FROM records WHERE kind='accounts' AND id=?) IS NOT ?",session.token,JSON.stringify(confirmation),sub,old?JSON.stringify(old):null),
+  q("DELETE FROM records WHERE kind='grant-confirmation' AND id=?",session.token),
+  q("INSERT OR REPLACE INTO records VALUES('accounts',?,?)",sub,JSON.stringify(next)),
+  b.role==='User'?q("DELETE FROM records WHERE kind='control-grant' AND id=?",key):q("INSERT OR REPLACE INTO records VALUES('control-grant',?,?)",key,JSON.stringify({subject:sub})),
+  q('DELETE FROM sessions WHERE subject=?',sub)])
+ return json({ok:true})
+}
 if(p==='/api/logout'&&method==='POST'){await q('DELETE FROM sessions WHERE token=?',session.token).run();return json({ok:true},200,{'Set-Cookie':'__Host-pixile=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'})}
 if(p==='/api/financial'){
  if(!['Owner','Super Admin'].includes(admin.role))fail(403,'Financial administrator access required')
@@ -115,7 +163,7 @@ const permission=kind==='monitors'?'services':kind
 if(!groups.includes(permission)||!rights.includes(permission))fail(403,'Permission required')
 if(method==='GET'){
 if(kind==='roles'){const custom=(await q("SELECT id,data FROM records WHERE kind='roles'").all()).results;return json([...Object.entries(roles).map(([id,permissions])=>({id,name:id,permissions,status:'Built-in'})),...custom.map(r=>({id:r.id,...JSON.parse(r.data)}))])}
-if(kind==='audit')return json((await q('SELECT seq,stamp,actor,reason,kind,target,before,after FROM audit ORDER BY seq DESC LIMIT 500').all()).results)
+if(kind==='audit')return json((await q("SELECT audit.seq,audit.stamp,audit.actor,coalesce(json_extract(alias.data,'$.name'),json_extract(acct.data,'$.name'),audit.actor) actorName,audit.reason,audit.kind,audit.target,audit.before,audit.after FROM audit LEFT JOIN records alias ON alias.kind='admin-alias' AND alias.id=audit.actor LEFT JOIN records acct ON acct.kind='accounts' AND acct.id=audit.actor ORDER BY audit.seq DESC LIMIT 500").all()).results)
 return json((await q('SELECT id,data FROM records WHERE kind=? ORDER BY id',kind).all()).results.map(r=>{let d=JSON.parse(r.data);delete d.credentialHash;return {id:r.id,...d}}))
 }
 if(['audit','analytics'].includes(kind))fail(405,'Read only')
@@ -159,6 +207,7 @@ if(typeof d.name!=='string'||!d.name.trim()||d.name.length>200)fail(400,'Name re
 if(d.callback&&!callback(d.callback,(e.CALLBACK_HOSTS||'').split(',')))fail(400,'Callback must match an approved HTTPS host')
 if(kind==='roles'&&(id in Object.prototype||Object.hasOwn(roles,id)||!Array.isArray(d.permissions)||d.permissions.some(g=>!groups.includes(g))))fail(400,'Invalid custom role')
 if(kind==='accounts'){
+if(Object.hasOwn(data,'role')&&old?.role!==data.role&&await get('control-grant',await pixileIdentityKey(id)))fail(403,'Use verified role assignment')
 if(id===session.subject||admin.role!=='Owner'&&(old?.role!=='User'&&old||d.role!=='User'))fail(403,'Owner authorization required')
 if(!Object.hasOwn(roles,d.role)&&!(await get('roles',d.role)))fail(400,'Unknown role')
 if(!['Active','Suspended','Disabled'].includes(d.status)||d.restrictions&&!Array.isArray(d.restrictions))fail(400,'Invalid account policy')
